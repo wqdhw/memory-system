@@ -100,18 +100,18 @@ def iter_zcode_db(since_ms: int):
     con = sqlite3.connect(f"file:{db_copy.as_posix()}?mode=ro", uri=True)
     try:
         cur = con.execute(
-            """SELECT ih.time_created, ih.text, s.title
+            """SELECT ih.time_created, ih.text, s.title, ih.session_id, ih.id
                FROM input_history ih LEFT JOIN session s ON ih.session_id = s.id
                WHERE ih.time_created > ? AND ih.text IS NOT NULL
                ORDER BY ih.time_created ASC""",
             (since_ms,),
         )
-        for ts, text, title in cur:
+        for ts, text, title, sid, mid in cur:
             text = (text or "").strip()
             if not text:
                 continue
             yield {"source": "zcode_db", "ts": int(ts or 0),
-                   "session": title or "(未命名会话)", "text": text}
+                   "sid": sid, "mid": mid, "session": title or "(未命名会话)", "text": text}
     finally:
         con.close()
         shutil.rmtree(db_copy.parent, ignore_errors=True)
@@ -127,7 +127,7 @@ def iter_opencode_db(since_ms: int):
     con = sqlite3.connect(f"file:{db_copy.as_posix()}?mode=ro", uri=True)
     try:
         cur = con.execute(
-            """SELECT p.time_created, m.data, p.data, s.title
+            """SELECT p.time_created, m.data, p.data, s.title, p.session_id, p.id
                FROM part p
                JOIN message m ON p.message_id = m.id
                LEFT JOIN session s ON p.session_id = s.id
@@ -137,7 +137,7 @@ def iter_opencode_db(since_ms: int):
                ORDER BY p.time_created ASC""",
             (since_ms,),
         )
-        for ts, mdata, pdata, title in cur:
+        for ts, mdata, pdata, title, sid, mid in cur:
             try:
                 text = (json.loads(pdata).get("text") or "").strip()
             except (json.JSONDecodeError, AttributeError):
@@ -150,7 +150,7 @@ def iter_opencode_db(since_ms: int):
             except (json.JSONDecodeError, AttributeError):
                 pass
             sess = f"{title or '(未命名会话)'}" + (f" [{agent}]" if agent else "")
-            yield {"source": "opencode_db", "ts": int(ts or 0), "session": sess, "text": text}
+            yield {"source": "opencode_db", "ts": int(ts or 0), "sid": sid, "mid": mid, "session": sess, "text": text}
     finally:
         con.close()
         shutil.rmtree(db_copy.parent, ignore_errors=True)
@@ -169,7 +169,7 @@ def iter_zcode_rollout(since_ms: int):
         last_user, last_ts, session_id = "", 0, f.stem
         try:
             with f.open(encoding="utf-8", errors="replace") as fh:
-                for line in fh:
+                for lineno, line in enumerate(fh,1):
                     try:
                         row = json.loads(line)
                     except json.JSONDecodeError:
@@ -179,11 +179,12 @@ def iter_zcode_rollout(since_ms: int):
                     for m in reversed(msgs):
                         if m.get("role") == "user" and isinstance(m.get("content"), str) and m["content"].strip():
                             last_user, last_ts = m["content"], _epoch_ms(row.get("completedAt"))
+                            source_line = lineno
                             break
         except OSError:
             continue
         if last_user.strip():
-            yield {"source": "zcode_rollout", "ts": last_ts, "session": session_id, "text": last_user}
+            yield {"source": "zcode_rollout", "ts": last_ts, "session": session_id, "sid": f.stem, "mid": source_line, "text": last_user}
 
 
 # ---------- Codex sessions JSONL（默认关闭） ----------
@@ -198,7 +199,7 @@ def iter_codex_sessions(since_ms: int):
             continue
         try:
             with f.open(encoding="utf-8", errors="replace") as fh:
-                for line in fh:
+                for lineno, line in enumerate(fh,1):
                     try:
                         row = json.loads(line)
                     except json.JSONDecodeError:
@@ -214,7 +215,7 @@ def iter_codex_sessions(since_ms: int):
                     ).strip()
                     if text:
                         yield {"source": "codex_sessions", "ts": _epoch_ms(row.get("timestamp")),
-                               "session": f.parent.name + "/" + f.stem[:24], "text": text}
+                               "session": f.parent.name + "/" + f.stem[:24], "sid": f.stem, "mid": lineno, "text": text}
         except OSError:
             continue
 
@@ -269,7 +270,7 @@ def capped_prefix(msgs, conf):
             continue
         batch = list(rows)
         size = sum(len(m["text"]) for m in batch)
-        sessions = [(source, m["session"]) for m in batch]
+        sessions = [(source, m.get("sid") or m["session"]) for m in batch]
         if ((kept and total + size > conf["max_total_chars"]) or
                 any(counts.get(k, 0) >= conf["max_user_msgs_per_session"] for k in sessions)):
             blocked.add(source)

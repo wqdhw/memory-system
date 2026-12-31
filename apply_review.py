@@ -6,7 +6,6 @@ import hashlib
 import json
 import os
 import re
-import subprocess
 from pathlib import Path
 
 import frontmatter
@@ -87,6 +86,9 @@ def prepare(p):
         if not post.content.strip() or not post.metadata:
             raise ValueError("提议缺少正文或元数据")
         before[path] = path.read_bytes() if path.exists() else None
+        if before[path] is not None and path.name in p.get("base_hashes",{}):
+            if vault.digest(before[path]) != p["base_hashes"][path.name]:
+                raise ValueError("起草后原文已变化，无法覆盖。请驳回并重新起草。")
         changes[path] = body
         index = index_text(index, path, post)
     changes[idx] = index
@@ -149,14 +151,9 @@ def apply_changes(pf, p, before, changes):
 
 
 def reindex():
-    cfg = config.load()
-    try:
-        result = subprocess.run([cfg["bm_exe"], "reindex", "--project", cfg["basic_memory_project"],
-                                 "--search", "--embeddings"], capture_output=True, timeout=180,
-                                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-        return result.returncode == 0
-    except (OSError, subprocess.TimeoutExpired):
-        return False
+    from lib.index_health import run_repair
+    status = run_repair()
+    return not any(status.get(k) for k in ("issues","error","warning"))
 
 
 def decide(pid, action, version, reason=""):
@@ -186,7 +183,7 @@ def decide(pid, action, version, reason=""):
             raise ValueError("提议、原文或索引已更新，请重新预览")
         apply_changes(pf, p, before, changes)
     ok = reindex()
-    return {"message": "记忆与索引已更新" if ok else "已写入记忆，搜索索引刷新失败，请运行整理任务",
+    return {"message": "记忆与索引已更新" if ok else "已写入记忆，索引同步未完成，请在观测中心检查",
             "indexed": ok}
 
 

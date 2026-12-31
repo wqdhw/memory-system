@@ -26,13 +26,13 @@
 
 在配置好的 Python 3.13 环境中运行 `python dashboard.py`，打开 [本地工作台](http://127.0.0.1:8390/)。Windows 可复制 `run_dashboard.bat.example` 为 `run_dashboard.bat` 并填写本机路径。服务只监听回环地址。前端静态文件在 `web/`，无需 npm 或 CDN。
 
-- **查找**　按 `Ctrl K` 搜索标题、文件名、描述和正文。搜索按中日韩双字词组、英文单词和完整短语排序，归档记忆降权。记忆库可以按类型和状态筛选。
+- **查找**　按 `Ctrl K` 搜索标题、文件名、描述和正文。搜索按中日韩双字词组、英文单词和完整短语排序，归档记忆降权。内置少量中英常用词和近义词，命中详情会标明词表扩展。带有明确编号时（如 `Ticket-0731`），只返回包含查询中至少一个编号的候选。此规则覆盖带连字符及至少三位数字的常见编号，不能判断所有问题是否有答案。记忆库可以按类型和状态筛选。
 - **浏览**　点图谱节点阅读正文和双向关联。拖动画布平移，按加减键缩放，或切换列表。虚线环表示快照。总数排除配置的索引页，索引实体按 Basic Memory 项目统计。
 - **记录**　“记录记忆”只生成本地待审提议。通过收件箱预览正文、差异和证据。合并提议同时显示两个文件。驳回可以附原因。
 - **批准**　网页二次确认后与命令行共用 `apply_review.py`。预览后文件变化需重新确认。原件和旧索引备份在 `inbox/applied-backups/<id>/`，写入中发生异常时尝试回滚。索引刷新失败会另行提示，已写入的 Markdown 会保留。
-- **评测**　将 `eval_golden.example.json` 复制为本地 `eval_golden.json`，替换为自己的问题与目标文件名。在“检索体检”中对比本地全文首位、Basic Memory 原始首位、去索引首位和前三命中率。按笔记去重，执行异常单独计数。结果只留在服务内存中。
+- **评测**　将 `eval_golden.example.json` 复制为本地 `eval_golden.json`，替换为自己的问题与目标文件名。在“检索体检”中对比本地全文首位、Basic Memory 原始首位、去索引首位和前三命中率。按笔记去重，执行异常单独计数。本次完整结果留在内存中，观测中心保存历史指标。
 
-其他助手可以直接读取 Markdown 或用只读命令检索，无需启动网页。示例在仓库根目录执行。
+其他助手可以直接读取 Markdown 或用命令行检索，无需启动网页。示例在仓库根目录执行。
 
 ```bash
 python recall.py "项目 备份位置" -k 3 --json
@@ -40,6 +40,28 @@ python -m unittest discover -s tests -v
 ```
 
 网页、命令行全文搜索、预览和评测都无需调用提取模型。原有周度 `harvest.py` 会将选中的会话片段、记忆清单、候选合并正文等交给 `config.json` 配置的模型服务。正则脱敏有局限，启用前请核对来源、服务和数据范围。`--dry-run` 仍会调用模型、生成提议和报告，仅跳过保存游标。提取失败时任务非零退出，保留原游标。每个来源按时间连续读取，超限部分留到下轮，同一毫秒的记录一起处理。
+
+## 观测中心（v0.3）
+
+打开 [观测中心](http://127.0.0.1:8390/#observe)，可查看索引差异、检索记录和同一题集的历史成绩。
+
+- **索引一致性**　校验当前项目和目录、顶层 Markdown 文件（含索引页）的校验值、全文行以及向量块与向量行的对应关系。额外实体只列出。文件版本和行数一致仍不能证明语义召回一定正确。
+- **同步**　批准后会同步异常文件，失败时可以在观测中心重试。修复使用本机已缓存的向量模型和 Basic Memory 0.20.3 的本地 SQLite 布局。更换版本或数据库位置后如校验失败，请检查兼容性。夜间整理仍会运行原有的全量同步，随后复查。
+- **检索反馈**　网页搜索和 `recall.py` 记录请求耗时、结果数、前五项的文件标识摘要、分数、命中字段和手动反馈。网页展示最近 7 个自然日的统计和最近 30 次请求。输入停顿时可能发出多次检索。打开候选与标记有用分开计数，再点已选按钮可撤销。直接调用 MCP 的请求不在统计范围内。
+- **体检历史**　保存各题命中标记、名次、失败标记和题集、索引的摘要。仅比较问题、目标及顺序一致的题集。Basic Memory 指标排除执行失败的题，去索引排名在返回的前 10 条内按笔记去重。修改题集后，历史页不再显示旧题的原文。
+- **本机数据**　观测库 `state/observations.sqlite3` 不写查询原文、原始文件名或记忆正文。页面通过当前记忆库和题集还原标签。新记录写入时清理超过 30 天的检索记录和超过 90 天的体检记录。待重试文件名保存在独立的 `state/index-pending.json` 中。
+
+```bash
+python -m lib.index_health            # 只读检查
+python -m lib.index_health --repair   # 仅同步检查发现的异常文件
+python recall.py "备份位置" --no-log   # 跳过本次观测记录
+```
+
+### 提议证据和审批
+
+提取时只用当前批次内可匹配的原句定位来源。重复原句须能用消息编号消歧。会话与消息位置保存在本地提议中，模型收到临时编号。匹配仅说明能找到这段话，事实和时效仍需人工核实。原有提议保留原状。
+
+自动提取的更新在原文后附加补充记录。新起草的更新、归档和合并提议会检查原文版本。起草后若文件改变，请先驳回，再重新起草。快照的新鲜度以 `last_verified` 为准，只有更新时间的快照需要人工核实。
 
 ## 组件
 
@@ -60,7 +82,7 @@ python -m unittest discover -s tests -v
 # 1) 建 venv（uv 可以用自家镜像拉 Python 3.13）
 uv venv --python 3.13 %USERPROFILE%\.local\bm313-venv
 %USERPROFILE%\.local\bm313-venv\Scripts\python.exe -m ensurepip --upgrade
-%USERPROFILE%\.local\bm313-venv\Scripts\python.exe -m pip install "basic-memory==0.20.3" "fastmcp==3.0.1" "filelock>=3"
+%USERPROFILE%\.local\bm313-venv\Scripts\python.exe -m pip install "basic-memory==0.20.3" "fastmcp==3.0.1" "filelock>=3" "nest-asyncio>=1.6"
 
 # 2) 配置
 copy config.example.json config.json   # 填入真实路径
@@ -84,19 +106,7 @@ schtasks /create /tn "MemoryCurator-Nightly" /tr "\"C:\Users\你\memory-system\r
 schtasks /create /tn "MemoryHarvest-Weekly"  /tr "\"C:\Users\你\memory-system\run_harvest.bat\"" /sc weekly /d SUN /st 21:00 /f
 ```
 
-## 可视化仪表盘（dashboard.py）
-
-实时观察记忆系统是否有效的本地页面：**每次刷新现读数据**，不是静态快照。
-
-```bash
-pythonw dashboard.py        # 然后打开 http://127.0.0.1:8390
-```
-
-内容：
-- **记忆图谱**：节点=每条记忆（颜色=type，虚线=volatile），边=wiki 链接，点节点看详情
-- **健康卡片**：记忆总数/状态分布、volatile 新鲜度（30 天内核实比例）、索引规模（实体/FTS/向量）、收件箱待审、**提议接受率**
-- **🩺 一键体检**：跑黄金检索集（`eval_golden.json`，10 题），三个口径——recall@1 严格 / 去索引@1（跳过 MEMORY.md 索引文件）/ 去索引@3，逐题显示命中名次和分数
-- **收件箱/审批历史** + **最近两份 curator/harvest 报告**全文
+## 仪表盘开机自启
 
 开机自启（免管理员）：把 `launch_dashboard.vbs`（内容见下）放进启动文件夹 `shell:startup`：
 
@@ -105,11 +115,9 @@ Set sh = CreateObject("WScript.Shell")
 sh.Run """C:\Users\你\.local\bm313-venv\Scripts\pythonw.exe"" ""C:\Users\你\memory-system\dashboard.py""", 0, False
 ```
 
-体检暴露短板的实例：bge-small-en（英文模型）处理中文查询 recall@3 只有 60%，根因清晰可查（嵌入模型语言不匹配）——这正是"可视化观察有效性"的价值。
-
 ## 数据边界（重要）
 
-`.gitignore` 挡住了所有本机数据：`inbox/`（记忆提议正文）、`reports/`、`state/`（游标）、`config.json`（真实路径）、`run_*.bat`（真实路径）、`eval_golden.json`（个人问题）。**仓库里只有代码和脱敏模板。** 记忆内容本体（Markdown 目录）从来不在本仓库内。
+`.gitignore` 挡住了所有本机数据：`inbox/`（记忆提议正文）、`reports/`、`state/`（游标、观测库与同步状态）、`config.json`（真实路径）、`run_*.bat`（真实路径）、`eval_golden.json`（个人问题）。**仓库里只有代码和脱敏模板。** 记忆内容本体（Markdown 目录）从来不在本仓库内。
 
 安全机制：会话文本、记忆清单和合并正文进 LLM 前做常见密钥模式脱敏（`lib/logminers.redact`）；SQLite 源先成对拷贝 db+wal 再只读；LLM 的 key 运行时从外部 JSON 读，不进代码。
 
@@ -125,8 +133,8 @@ sh.Run """C:\Users\你\.local\bm313-venv\Scripts\pythonw.exe"" ""C:\Users\你\me
 ## 评测指标（怎么知道它好不好）
 
 - **黄金检索集 recall@1**（核心）：列「问题→应命中哪条记忆」用 bm_search 回归
-- **提议接受率**：approve / (approve+reject)，>60% 为健康
-- **新鲜度达标率**：volatile 快照 30 天内核实比例（curator 日报自动算）
+- **提议接受率**　按批准数占已处理数的比例计算，结合驳回原因解读
+- **新鲜度达标率**　工作台显示配置期限内已核实的快照比例
 - **误报率**：merge 提议中真重复占比；重复起草拦截（重跑 0 重复）
 - 学术基准参考：LoCoMo / LongMemEval / MemoryAgentBench（适合系统间相对比较，个人库不必全套跑）
 

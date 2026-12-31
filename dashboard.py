@@ -5,10 +5,10 @@ import os
 import re
 import secrets
 import sqlite3
+import time
 import subprocess
 import sys
 import threading
-from contextlib import closing
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
@@ -17,7 +17,8 @@ import frontmatter
 from filelock import FileLock
 
 import apply_review as review
-from lib import config, vault
+from lib import config, vault, monitor, index_health
+from lib.retrieval import identifiers
 from lib.catalog import heading, load_memories, note_data, search
 
 PORT = 8390
@@ -28,21 +29,28 @@ LATEST = None
 
 
 def db_counts():
-    db = Path.home() / ".basic-memory" / "memory.db"
+    return index_health.inspect_index()
+
+
+def observations():
+    memories, _ = load_memories()
     try:
-        with closing(sqlite3.connect(db.as_uri() + "?mode=ro", uri=True, timeout=1)) as con:
-            row = con.execute("SELECT id FROM project WHERE name=?", (config.load()["basic_memory_project"],)).fetchone()
-            if not row:
-                return {"error": "索引项目不存在"}
-            counts = {}
-            for key, table in (("entities", "entity"), ("fts", "search_index"), ("vectors", "search_vector_chunks")):
-                try:
-                    counts[key] = con.execute(f"SELECT COUNT(*) FROM {table} WHERE project_id=?", row).fetchone()[0]
-                except sqlite3.Error:
-                    counts[key] = None
-            return counts
-    except sqlite3.Error:
-        return {"error": "索引库暂不可用"}
+        history = monitor.health_history()
+        traces = monitor.trace_summary(memories)
+    except (OSError,sqlite3.Error):
+        raise ValueError("本机观测记录暂不可用，检索与记忆库仍可使用")
+    return dict(db=db_counts(), history=history, traces=traces, checking=HEALTH_LOCK.locked())
+
+
+def api_search(data):
+    query = str(data["q"]).strip()[:256]
+    start = time.perf_counter()
+    rows = search(query)
+    elapsed = round((time.perf_counter()-start)*1000,2)
+    event = monitor.track_search(rows, "web", elapsed) if query and data.get("trace") else None
+    if data.get("trace"):
+        return dict(rows=rows,event=event,ms=elapsed,has_id=bool(identifiers(query)))
+    return rows
 
 
 def inbox_summary():
@@ -135,12 +143,26 @@ def api_health():
     if not HEALTH_LOCK.acquire(blocking=False):
         raise ValueError("体检正在运行，请稍后刷新")
     try:
+        start = time.monotonic()
+        cases = json.loads(config.path("eval_golden.json").read_text("utf-8-sig"))
+        snapshot = db_counts()
         proc = subprocess.run([sys.executable, "-X", "utf8", "-m", "lib.check"], cwd=WEB.parent,
-                              capture_output=True, timeout=180, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+                              env={**os.environ, "HF_HUB_OFFLINE":"1"}, capture_output=True, timeout=180, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
         if proc.returncode or not proc.stdout.strip():
             raise ValueError("体检失败，请检查评测文件和 Basic Memory 环境")
         result = json.loads(proc.stdout.splitlines()[-1])
         result["time"] = f"{dt.datetime.now():%Y-%m-%d %H:%M:%S}"
+        elapsed = round(time.monotonic()-start,2)
+        if cases != json.loads(config.path("eval_golden.json").read_text("utf-8-sig")):
+            raise ValueError("体检过程中题集已变化，请重新运行")
+        if snapshot.get("signature") != db_counts().get("signature"):
+            raise ValueError("体检过程中语料或索引发生变化，请重新运行")
+        result["seconds"] = elapsed
+        result["index"] = snapshot.get("signature")
+        try:
+            monitor.save_health(result,cases,snapshot,elapsed)
+        except (OSError,sqlite3.Error):
+            result["warning"] = "本次成绩未能写入历史"
         LATEST = result
         return result
     finally:
@@ -186,13 +208,25 @@ class Handler(BaseHTTPRequestHandler):
             if route == "/api/decide":
                 return self.send_data(review.decide(data["id"], data["action"], data["version"], data.get("reason", "")))
             if route == "/api/search":
-                return self.send_data(search(str(data["q"])[:256]))
+                return self.send_data(api_search(data))
+            if route == "/api/feedback":
+                return self.send_data(monitor.feedback(data["event"],data["position"],data["value"]))
+            if route == "/api/repair":
+                if not HEALTH_LOCK.acquire(blocking=False):
+                    raise ValueError("索引同步或体检正在执行，请稍后再试")
+                try:
+                    return self.send_data(index_health.run_repair())
+                finally:
+                    HEALTH_LOCK.release()
         else:
             files = {"/": ("index.html", "text/html"), "/style.css": ("style.css", "text/css"),
-                     "/app.js": ("app.js", "text/javascript"), "/graph.js": ("graph.js", "text/javascript")}
+                     "/app.js": ("app.js", "text/javascript"), "/graph.js": ("graph.js", "text/javascript"),
+                     "/observe.js": ("observe.js", "text/javascript"), "/observe.css": ("observe.css", "text/css")}
             if route in files:
                 file, mime = files[route]
                 return self.send_data((WEB / file).read_bytes(), mime=mime)
+            if route == "/api/observations":
+                return self.send_data(observations())
             if route == "/api/stats":
                 return self.send_data(api_stats())
             if route == "/api/health":
@@ -205,6 +239,7 @@ class Handler(BaseHTTPRequestHandler):
             if route == "/api/proposal":
                 _, p = review.find_proposal(params["id"][0])
                 return self.send_data(dict(**review.preview(p), evidence=p.get("evidence") or [],
+                                           refs=p.get("source_refs") or [],
                                            reason=p.get("reject_reason") or ""))
         self.send_data(dict(error="未找到内容"), 404)
 

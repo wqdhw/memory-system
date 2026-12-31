@@ -53,7 +53,12 @@ def check_volatile(memories, stale_days):
         if str(meta.get("status", "")).lower() != "volatile":
             continue
         age = vault.snapshot_age(meta, TODAY)
-        if age is not None and 0 <= age <= stale_days:
+        if age is None or age <= stale_days:
+            continue
+        # 摘要绑定实际用于起草的那一版，跳过加载之后已经改动的快照。
+        raw = f.read_bytes()
+        current = frontmatter.loads(raw.decode("utf-8-sig"))
+        if post.content != current.content or post.metadata != current.metadata:
             continue
         # 构造归档版全文：status→archived，索引行同步改
         new_post = frontmatter.Post(post.content)
@@ -66,6 +71,7 @@ def check_volatile(memories, stale_days):
         proposals.append({
             "id": f"archive-{f.stem}-{TODAY:%Y%m%d}",
             "kind": "archive",
+            "base_hashes": {f.name: vault.digest(raw)},
             "status": "pending",
             "created_at": f"{TODAY:%Y-%m-%d}",
             "source": "curator",
@@ -201,7 +207,14 @@ def main():
 
     reindex_stats = None
     if not args.no_reindex and conf.get("reindex_on_run", True):
-        reindex_stats = memapi.reindex(sync_files=True, embeddings=True)
+        from lib.index_health import run_repair
+        from filelock import FileLock
+        with FileLock(str(cfg_mod.state_dir() / "sync.lock"), timeout=300):
+            reindex_stats = memapi.reindex(sync_files=True, embeddings=True) or {}
+        checked = run_repair()
+        reindex_stats["pending"] = len(checked.get("issues", []))
+        if checked.get("error") or checked.get("warning"):
+            reindex_stats["warning"] = checked.get("error") or checked["warning"]
         print(f"[curator] 索引重建完成: {reindex_stats}")
 
     if not args.no_report:
@@ -210,6 +223,8 @@ def main():
         out.write_text(report, encoding="utf-8")
         print(f"[curator] 报告已写 {out}")
 
+    if reindex_stats and any(reindex_stats.get(k) for k in ("errors","pending","warning")):
+        raise SystemExit(1)
     print("[curator] 完成")
 
 

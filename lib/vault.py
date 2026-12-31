@@ -1,5 +1,6 @@
 """记忆库公用规则。兼容普通 frontmatter 与 Basic Memory 的嵌套字段。"""
 import datetime as dt
+import hashlib
 import json
 import os
 import re
@@ -7,6 +8,10 @@ import tempfile
 from pathlib import Path
 
 from lib import config
+
+
+def digest(data):
+    return hashlib.sha256(data).hexdigest()
 
 
 def metadata(post):
@@ -23,7 +28,7 @@ def parse_date(value):
 
 
 def snapshot_age(meta, today):
-    day = parse_date(meta.get("last_verified") or meta.get("updated"))
+    day = parse_date(meta.get("last_verified"))
     return (today - day).days if day else None
 
 

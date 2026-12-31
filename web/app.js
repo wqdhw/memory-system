@@ -1,6 +1,8 @@
+import {makeObserver} from './observe.js';
 import { mountGraph } from './graph.js';
 
 const paths = {
+  observe:'M3 18V7M8 18v-6M13 18V4M18 18V9M3 21h18',
   home:'M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z',
   library:'M4 4v16M8 4v16M12 4v16M16 4l5 16',
   inbox:'M3 14l4-10h10l4 10v6H3zM3 14h5l2 3h4l2-3h5',
@@ -29,7 +31,7 @@ const paths = {
 const icon=(key,size=18)=>`<svg class="ic" width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="${paths[key]||paths.reports}"/></svg>`;
 const $=sel=>document.querySelector(sel);
 const h=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'})[c]);
-const pages={home:'总览',library:'记忆库',inbox:'收件箱',reports:'运行报告'};
+const pages={home:'总览',library:'记忆库',inbox:'收件箱',observe:'观测中心',reports:'运行报告'};
 const types={environment:'环境',user:'用户',project:'项目',reference:'参考',other:'其他'};
 const type=m=>Object.hasOwn(types,m.type)?m.type:'other';
 const states={active:'长期',volatile:'快照',archived:'归档'};
@@ -91,6 +93,7 @@ function render(){
   if(p==='home')home();
   else if(p==='library')library();
   else if(p==='inbox')inbox();
+  else if(p==='observe')observer.load();
   else reports();
 }
 window.addEventListener('hashchange',()=>{modal.close();render();window.scrollTo(0,0)});
@@ -106,7 +109,7 @@ function home(){
   view.innerHTML=`<section class="metrics">
     ${metric('记忆总数',s.total,`长期 ${s.statuses.active}　快照 ${f.volatile}　归档 ${s.statuses.archived}`,'layers','teal','allnotes')}
     ${metric('快照新鲜度',pct(f.ratio),f.volatile?`${f.fresh} / ${f.volatile} 条在 ${f.days} 天内核实`:'暂无快照','clock','blue','snapshots')}
-    ${metric('索引实体',db.entities??'—',db.error||`全文 ${db.fts??'—'} 块　向量 ${db.vectors??'—'} 块`,'db','purple','index')}
+    ${metric('索引同步',db.error?'—':`${db.ready} / ${db.total}`,db.error|| (db.issues.length?`${db.issues.length} 项待同步 · 点击检查`:`全文 ${db.fts} 块　向量 ${db.vectors} 块`),'db',db.error||db.issues.length?'orange':'purple','index')}
     ${metric('提议接受率',pct(ib.accept_rate),`已批准 ${ib.applied}　已驳回 ${ib.rejected}`,'check','orange','history')}
   </section>
   <div class="layout">
@@ -201,7 +204,10 @@ function markdown(text){
     return heading?`<h3>${safe}</h3>`:line?`<p>${safe.replace(/^[-*] /,'• ')}</p>`:'';
   }).join('')+(code?'</pre>':'');
 }
-async function openNote(file){
+async function openNote(file,trace=null){
+  if(trace?.event&&trace.position<5){
+    api('feedback',{event:trace.event,position:trace.position,value:'opened'}).catch(()=>{});
+  }
   const m=s.memories.find(m=>m.file===file);
   if(!m)return notify('未找到记忆，请刷新');
   show(m.title,empty('正在读取…'),'wide');
@@ -210,12 +216,19 @@ async function openNote(file){
     const note=await api('note?file='+encodeURIComponent(file));
     if(detailSeq!==seq)return;
     const linked=s.memories.filter(n=>m.targets.includes(n.file)||n.targets.includes(file));
-    const age=m.status==='volatile'?`<p class="hint">${m.last_verified?'核实日期 '+h(m.last_verified):'更新日期 '+h(m.updated)} · ${m.age==null||m.age<0?'日期需检查':m.age+' 天前'+(m.age>s.freshness.days?'，建议重新核实':'')}</p>`:'';
+    const age=m.status==='volatile'?`<p class="hint">${m.last_verified?'核实日期 '+h(m.last_verified):'缺少核实日期'} · ${m.age==null||m.age<0?'请人工核实':m.age+' 天前'+(m.age>s.freshness.days?'，建议重新核实':'')}</p>`:'';
     show(m.title,`<div class="dialog-body"><div class="tags">${pill(types[type(m)],type(m))}${pill(states[m.status]||m.status,'gray')}<small>${h(m.file)}　${h(m.updated)}</small><button class="more" data-do="copy">${icon('copy',16)}复制正文</button></div>${age}
+      ${trace?`<div class="o-why"><small>全文第 ${trace.position+1} 名 · ${trace.row.score} 分<br>匹配 ${h(observer.fields(trace.row))}</small>
+        ${trace.event&&trace.position<5?observer.choices(trace.event,trace.position):''}</div>`:''}
+      ${linkedProposals(file)}
       <div class="article">${markdown(note.body)}</div>
       ${linked.length?`<h3>关联记忆 · ${linked.length}</h3>${noteList(linked)}`:''}</div>`,'wide');
     currentNote=note.body;
   }catch(e){if(seq===detailSeq)show('无法读取',empty(e.message))}
+}
+function linkedProposals(file){
+  const records=s.inbox.rows.filter(p=>p.status==='applied'&&p.files.includes(file));
+  return records.length?`<details><summary>来源与审批 · ${records.length} 条</summary>${records.map(p=>proposalRow(p)).join('')}</details>`:'';
 }
 function openSearch(){
   show('搜索记忆',`<div class="dialog-body"><label class="query">${icon('search')}<input type="search" id="query" placeholder="搜索标题、文件名和正文…" maxlength="256" autocomplete="off"></label>
@@ -228,12 +241,19 @@ function openSearch(){
     clearTimeout(timer);
     timer=setTimeout(async()=>{
       try{
-        const result=q?await api('search',{q}):[];
+        if(!field.isConnected||!modal.open||id!==searchSeq)return;
+        const batch=q?await api('search',{q,trace:true}):{rows:[]};
+        const result=batch.rows;
         if(id!==searchSeq||!field.isConnected)return;
         const notes=q?result.map(r=>s.memories.find(m=>m.file===r.file)).filter(Boolean):s.memories.slice(0,5);
-        $('#matches').innerHTML=`<h3>${q?'本地全文检索 · '+notes.length+' 条':'最近更新'}</h3>`+noteList(notes,new Map(result.map(r=>[r.file,r.snippet])));
+        $('#matches').innerHTML=`<h3>${q?'本地全文检索 · '+notes.length+' 条 · '+batch.ms+' ms':'最近更新'}</h3>`+noteList(notes,new Map(result.map(r=>[r.file,r.snippet])));
+        if(!notes.length&&batch.has_id)$('#matches').innerHTML=empty('没有找到匹配该编号的记忆。请核对编号，或去掉编号按主题查找。');
+        if(q)$('#matches').querySelectorAll('[data-note]').forEach(button=>{
+          const position=result.findIndex(r=>r.file===button.dataset.note);
+          button.onclick=e=>{e.stopPropagation();openNote(button.dataset.note,{event:batch.event,position,row:result[position]})};
+        });
       }catch(e){if(field.isConnected)$('#matches').innerHTML=empty(e.message)}
-    },130);
+    },320);
   };
   field.onkeydown=e=>{if(e.key==='Enter'&&!e.isComposing&&$('#matches button'))$('#matches button').click()};
 }
@@ -263,14 +283,23 @@ async function proposal(id){
     const plan=await api('proposal?id='+encodeURIComponent(id));
     if(seq!==detailSeq)return;
     const pending=p.status==='pending', waiting=p.status==='awaiting_draft';
-    const evidence=Array.isArray(plan.evidence)?plan.evidence.join('\n'):String(plan.evidence);
+    const evidence=Array.isArray(plan.evidence)?plan.evidence:[String(plan.evidence)];
+    const refs=plan.refs||[];
+    const evidenceHtml=evidence.map((line,index)=>{
+      const ref=refs.find(r=>r.evidence_index===index);
+      return `<div class="o-ref"><pre>${h(line)}</pre>${ref?
+        `<small>${pill('已匹配原句','teal')} ${h(ref.source)} · ${h(new Date(ref.ts).toLocaleString('zh-CN'))}</small>
+        <small>会话 ${h(ref.session||'未记录')} · 消息 ${h(ref.message||'未记录')}</small>`:
+        pill(pending?'原句未定位，请人工核对':'未记录消息位置','orange')}</div>`;
+    }).join('');
     const bodies=plan.changes.map(c=>`<h3>${h(c.file)}</h3>${c.diff!=null?
       `<pre>${h(c.diff||'正文没有变化')}</pre><details><summary>查看提议全文</summary><pre>${h(c.body)}</pre></details>`:
       `<pre>${h(c.body)}</pre>`}`).join('');
     show(p.title,`<div class="dialog-body">
       <div class="tags">${pill(kinds[p.kind]||p.kind,'teal')}${pill(statuses[p.status]||p.status,'gray')}<small>${h(p.at)} · ${h(p.source)}</small></div>
       <p>${h(p.reason)}</p>${plan.reason?`<p>驳回原因　${h(plan.reason)}</p>`:''}
-      ${evidence?`<details><summary>查看来源证据</summary><pre>${h(evidence)}</pre></details>`:''}
+      ${evidence.length?`<details ${pending?'open':''}><summary>来源证据 · 已定位 ${refs.length} / ${evidence.length}</summary>${evidenceHtml}</details>`:
+        String(p.source).startsWith('harvest/')?'<p class="warn">未提供可定位的来源证据，请核实内容。</p>':''}
       ${plan.warning?`<p class="warn">${h(plan.warning)}</p>`:''}
       ${waiting?'<p class="hint">等待周度提取任务起草合并稿。</p>':''}${bodies}</div>
       ${pending||waiting?`<footer id="decision"><button data-do="reject" class="danger">驳回</button>${pending&&!plan.warning?'<button class="primary" data-do="approve">批准写入</button>':''}</footer>`:''}`,'wide');
@@ -301,6 +330,7 @@ function healthPanel(){
   const r=s.health;
   const note='用本地评测集对照全文搜索和 Basic Memory 的检索结果。去索引指标会跳过 MEMORY.md，并按笔记去重。';
   const data=r?`<div class="scores">${[['全文首位',r.local1],['原始首位',r.recall1],['去索引首位',r.recall1_real],['去索引前三',r.recall3]].map(([label,v])=>`<div>${label}<strong>${pct(v)}</strong></div>`).join('')}</div>
+   ${r.index&&r.index!==s.db.signature?'<p class="warn">索引版本已变化，建议重新体检。</p>':''}
    <small>${h(r.time)} · ${r.total} 题 · Basic Memory 执行失败 ${r.errors} 题，失败项不计入其命中率</small>
    ${r.results.map(row=>`<details><summary>${pill(row.local_hit?'命中':'未命中',row.local_hit?'teal':'orange')} ${h(row.q)}</summary>
    <p>期望文件　${h(row.expect)}<br>全文首位　${h(row.local_top||'无结果')}<br>原始首位　${h(row.error||row.top||'无结果')}<br>去索引排名　${row.rank_in_real??'—'}　原始得分　${row.score??'—'}</p></details>`).join('')}`:'';
@@ -310,24 +340,25 @@ function healthPanel(){
 async function runHealth(){
   if(running)return;running=true;healthPanel();
   try{
-    s.health=await api('health');notify('检索体检已完成');
+    s.health=await api('health');notify(s.health.warning||'检索体检已完成');
   }catch(e){notify(e.message)}
   finally{
     running=false;
     if(modal.open&&modal.classList.contains('health'))healthPanel();
-    if(page()==='home')render();
+    if(page()==='home'||page()==='observe')render();
   }
 }
 function navigate(target){
   if(page()===target)render();else location.hash=target;
 }
+const observer=makeObserver({view,api,h,icon,pct,pill,show,notify,refresh,runHealth,openSearch,openNote});
 const actions={
   close:()=>modal.close(),approve:()=>confirmDecision('approve'),reject:()=>confirmDecision('reject'),
   'commit-approve':()=>commit('approve'),'commit-reject':()=>commit('reject'),
   graph:()=>{graphMode='graph';render()},list:()=>{graphMode='list';render()},
   expand:()=>{const el=$('.graphbox');el.classList.toggle('expanded');el.querySelector('[data-do=expand]').innerHTML=icon(el.matches('.expanded')?'close':'maximize')},
   allnotes:()=>{filter=status='all';navigate('library')},snapshots:()=>{filter='all';status='volatile';navigate('library')},
-  history:()=>{inboxFilter='history';navigate('inbox')},index:()=>navigate('reports'),
+  history:()=>{inboxFilter='history';navigate('inbox')},index:()=>navigate('observe'),
   health:healthPanel,run:runHealth,
   copy:async()=>{try{await navigator.clipboard.writeText(currentNote);notify('已复制正文')}catch{notify('无法访问剪贴板，请选中正文复制')}},
 };
@@ -340,6 +371,7 @@ document.addEventListener('click',e=>{
   if(el.matches('a[href="#inbox"]')){inboxFilter='pending';if(page()==='inbox')inbox()}
   if(el.matches('a[href="#library"]')){filter=status='all';if(page()==='library')library()}
   if(d.do)actions[d.do]?.();
+  if(d.rate&&modal.contains(el))observer.rate(el);
   if(d.proposal)proposal(d.proposal);
   if(d.note)openNote(d.note);
   if(d.filter){filter=d.filter;if(page()==='home')status='all';navigate('library')}

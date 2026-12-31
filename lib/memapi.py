@@ -49,6 +49,8 @@ async def _reindex_impl(project_name: str, sync_files: bool, embeddings: bool):
             # 让 DB 吸收磁盘上的新增/修改文件（含删库行清理）
             from basic_memory.sync.sync_service import get_sync_service
             sync_service = await get_sync_service(proj)
+            sync_service.app_config = sync_service.app_config.model_copy(update={
+                "ensure_frontmatter_on_sync": False, "disable_permalinks": True})
             await sync_service.sync(Path(proj.path), project_name=proj.name)
 
         if embeddings:
@@ -71,6 +73,10 @@ async def _reindex_impl(project_name: str, sync_files: bool, embeddings: bool):
 def reindex(project: str | None = None, sync_files: bool = True,
             embeddings: bool = True) -> dict | None:
     """同步写文件到索引库并重建向量。夜间低频调用，别放进循环里。"""
+    if sys.version_info < (3, 14):
+        # 0.20.x 的数据库迁移会在同一线程内重入事件循环。
+        import nest_asyncio
+        nest_asyncio.apply()
     return asyncio.run(_reindex_impl(project or _default_project(), sync_files, embeddings))
 
 

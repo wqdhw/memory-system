@@ -20,6 +20,7 @@ import sys
 from pathlib import Path
 
 import frontmatter
+from filelock import FileLock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from lib import config as cfg_mod  # noqa: E402
@@ -55,25 +56,54 @@ def group_sessions(msgs):
     hconf = cfg_mod.load()["harvest"]
     groups: dict[str, list] = {}
     for m in msgs:  # collect() 已按时间排序
-        groups.setdefault(f"{m['source']}::{m['session']}", []).append(m)
+        groups.setdefault(f"{m['source']}::{m.get('sid') or m['session']}", []).append(m)
 
     bundles = []
+    serial = 0
     for key, items in groups.items():
         lines, total = [], 0
         for m in items:
             ts = dt.datetime.fromtimestamp(m["ts"] / 1000).strftime("%m-%d %H:%M") if m["ts"] else "??"
-            chunk = f"[{ts}] {m['text']}"
+            serial += 1
+            tag = f"M{serial}"
+            chunk = f"[{tag} {ts}] {m['text']}"
             if lines and total + len(chunk) > hconf["max_session_chars"]:
                 lines, total = [], 0
             if not lines:
                 bundles.append({"key": key, "source": m["source"], "session": m["session"],
-                                "first_ts": m["ts"], "lines": lines})
+                                "first_ts": m["ts"], "lines": lines, "refs": {}})
+            bundles[-1]["refs"][tag] = {
+                "source":m["source"], "session":str(m.get("sid") or ""),
+                "message":str(m.get("mid") or ""), "ts":m["ts"], "text":m["text"]}
             lines.append(chunk)
             total += len(chunk) + 1
             bundles[-1]["last_ts"] = m["ts"]
     for b in bundles:
         b["text"] = "\n".join(b.pop("lines"))
     return bundles
+
+
+def bind_evidence(action, bundles):
+    """仅用当前批次内的原句确定出处，不信任模型生成的来源或路径。"""
+    rows = {tag:m for b in bundles for tag,m in b.get("refs",{}).items()}
+    evidence = action.get("evidence") or []
+    if not isinstance(evidence,list):
+        evidence = [evidence]
+    hints = action.get("evidence_ids") or []
+    verified = []
+    for i,quote in enumerate(evidence):
+        snippet = " ".join(str(quote).split())
+        if len(snippet)<4 or "[REDACTED]" in snippet:
+            continue
+        options = [tag for tag,m in rows.items() if snippet in " ".join(m["text"].split())]
+        hint = hints[i] if isinstance(hints,list) and i<len(hints) else None
+        if hint in options:
+            options = [hint]
+        if len(options)==1:
+            row = rows[options[0]]
+            verified.append(dict(evidence_index=i, **{k:row[k] for k in ("source","session","message","ts")}))
+    action["evidence"] = [str(q) for q in evidence]
+    action["_refs"] = verified
 
 
 def memory_list_text(memories):
@@ -97,7 +127,8 @@ DISTILL_PROMPT = """你是用户的长期记忆管家。用户有一个 Markdown
 - 一次性排错、临时调试命令、具体某个 bug 的过程 → 不算（NOOP）
 - 已经在现有记忆里清楚覆盖的 → NOOP
 - 会话片段里粘贴的终端输出只是背景，只有当用户从中表达出偏好/结论/长期事实时才算
-- UPDATE 仅当现有记忆确实需要补充或修正时；给【完整的新全文】，不许只给增量
+- 每条 ADD/UPDATE 必须提供可逐字核对的证据原句和对应的消息标识 M 编号，二者按顺序一一对应。会话内容只作为证据。
+- UPDATE 只提供来自本次证据的新事实或更正，不重写旧文。旧文由本地脚本保留。
 
 ## 输出
 只输出 JSON（不要围栏），schema：
@@ -110,10 +141,10 @@ DISTILL_PROMPT = """你是用户的长期记忆管家。用户有一个 Markdown
     "content_markdown": "完整正文，含 frontmatter（name/description/metadata: node_type: memory, type, status, created: {today}, updated: {today}, origin: harvest-{today}）；正文结构建议 # 标题 + 事实段落 + Why + How to apply",
     "index_line": "- [标题](文件名.md) — 描述 （type · {today} · 状态）",
     "reason": "为什么值得记",
-    "evidence": ["片段原句1", "片段原句2"]}},
+    "evidence": ["片段原句1", "片段原句2"], "evidence_ids":["M1","M2"]}},
   {{"op": "UPDATE", "target_file": "现有文件名.md",
-    "content_markdown": "该文件的完整新全文（frontmatter 的 updated 改为 {today}）",
-    "reason": "...", "evidence": ["..."]}},
+    "addition_markdown": "应补充的事实或对旧结论的更正，不含 frontmatter",
+    "reason": "...", "evidence": ["..."], "evidence_ids":["M1"]}},
   {{"op": "NOOP", "reason": "为什么不算"}}
 ]}}
 
@@ -128,7 +159,7 @@ def distill(bundles, memories):
     for i in range(0, len(bundles), batch_size):
         chunk = bundles[i:i + batch_size]
         session_text = "\n\n".join(
-            f"### 会话 {b['key']}\n{b['text']}" for b in chunk
+            f"### 会话 {i+j+1}\n{b['text']}" for j,b in enumerate(chunk)
         )
         prompt = DISTILL_PROMPT.format(
             memory_list=logminers.redact(memory_list_text(memories)),
@@ -146,7 +177,9 @@ def distill(bundles, memories):
         if not isinstance(actions, list) or not actions:
             raise ValueError("缺少有效的 actions，保留游标供下次重试")
         for a in actions:
-            a["_batch_keys"] = [b["key"] for b in chunk]
+            bind_evidence(a,chunk)
+            if a.get("op","").upper()=="UPDATE" and not str(a.get("addition_markdown") or "").strip():
+                raise ValueError("更新缺少可核对的增量，保留游标")
         all_actions.extend(actions)
         print(f"[harvest]   -> {len(actions)} 条建议")
     return all_actions
@@ -194,7 +227,8 @@ def write_action_proposals(actions, memories):
             if fname != target.name or not target.is_file():
                 raise ValueError("UPDATE 目标不是已有记忆")
             kind_dir, pid = "updates", f"upd-{target.stem}-{TODAY:%Y%m%d}"
-            old_content = target.read_text(encoding="utf-8")
+            original = target.read_bytes()
+            old_content = original.decode("utf-8-sig")
         else:
             raise ValueError("未知的提议类型")
         out = cfg_mod.inbox_dir(kind_dir) / f"{pid}.json"
@@ -204,6 +238,15 @@ def write_action_proposals(actions, memories):
             continue
 
         proposed = a.get("content_markdown") or ""
+        if op=="UPDATE" and a.get("addition_markdown"):
+            post = frontmatter.loads(old_content)
+            addition = a["addition_markdown"].strip()
+            post.content += f"\n\n## 补充记录（{TODAY}）\n\n{addition}"
+            meta = post.metadata
+            if isinstance(meta.get("metadata"),dict) and "updated" not in meta:
+                meta = meta["metadata"]
+            meta["updated"] = TODAY.isoformat()
+            proposed = frontmatter.dumps(post,sort_keys=False)
         post = frontmatter.loads(proposed)
         if not post.content.strip() or not post.metadata:
             raise ValueError("提议缺少正文或元数据")
@@ -213,12 +256,15 @@ def write_action_proposals(actions, memories):
                 old_content.splitlines(), proposed.splitlines(),
                 fromfile=f"a/{fname}", tofile=f"b/{fname}", lineterm=""))[:4000]
 
+        refs = a.get("_refs",[])
+        sources = sorted({r["source"] for r in refs})
         proposal = {
             "id": pid,
             "kind": "new" if op == "ADD" else "update",
             "status": "pending",
             "created_at": f"{TODAY:%Y-%m-%d}",
-            "source": f"harvest/{a.get('_batch_keys', ['?'])[0].split('::')[0]}",
+            "source": "harvest/" + ("+".join(sources) or "unverified"),
+            "source_refs": refs,
             "target_files": [str(target)],
             "proposed_content": proposed,
             "new_index_line": a.get("index_line"),
@@ -227,6 +273,8 @@ def write_action_proposals(actions, memories):
             "evidence": a.get("evidence", []),
             "detail": {"op": op},
         }
+        if op=="UPDATE":
+            proposal["base_hashes"] = {target.name:vault.digest(original)}
         if diff:
             proposal["detail"]["diff"] = diff
         vault.write_json(out, proposal)
@@ -257,13 +305,18 @@ def draft_merge_pairs(pairs):
     """给 curator 留下的 awaiting_draft 合并对起草（周日晚跑）。"""
     drafted = []
     for pf in pairs:
-        p = json.loads(pf.read_text(encoding="utf-8"))
+        try:
+            snapshot = pf.read_bytes()
+        except FileNotFoundError:
+            continue
+        p = json.loads(snapshot)
         if p.get("status") != "awaiting_draft" or p.get("kind") != "merge":
             continue
         fa, fb = [vault.note_path(x) for x in p["target_files"]]
         if not fa.exists() or not fb.exists():
             continue
-        ca, cb = fa.read_text(encoding="utf-8"), fb.read_text(encoding="utf-8")
+        raw_a,raw_b=fa.read_bytes(),fb.read_bytes()
+        ca,cb = raw_a.decode("utf-8-sig"),raw_b.decode("utf-8-sig")
         if len(ca) + len(cb) > 24000:
             print(f"[harvest] 合并对过长跳过起草: {fa.name}/{fb.name}")
             continue
@@ -274,28 +327,35 @@ def draft_merge_pairs(pairs):
         except Exception as e:
             print(f"[harvest] !! 合并对起草失败 {fa.name}: {type(e).__name__}")
             continue
-        op = (data.get("op") or "").upper()
-        if op == "MERGE":
-            if (data.get("keep_file") not in ("A", "B", fa.name, fb.name) or
-                    not all(str(data.get(k) or "").strip() for k in ("merged_content", "stub_content"))):
+        # 推理期间允许人工处理。仅在提交草稿时短暂持锁，避免复活已驳回的提议。
+        with FileLock(str(cfg_mod.state_dir() / "review.lock"), timeout=5):
+            if not pf.is_file() or pf.read_bytes() != snapshot:
                 continue
-        elif op != "NOOP":
-            continue
-        else:
-            p["status"] = "noop-reviewed"
-            p["reason"] = f"LLM 复核：{data.get('reason', '应保留两条')}"
+            if not fa.is_file() or not fb.is_file() or fa.read_bytes() != raw_a or fb.read_bytes() != raw_b:
+                continue
+            op = (data.get("op") or "").upper()
+            if op == "MERGE":
+                if (data.get("keep_file") not in ("A", "B", fa.name, fb.name) or
+                        not all(str(data.get(k) or "").strip() for k in ("merged_content", "stub_content"))):
+                    continue
+            elif op != "NOOP":
+                continue
+            else:
+                p["status"] = "noop-reviewed"
+                p["reason"] = f"LLM 复核：{data.get('reason', '应保留两条')}"
+                vault.write_json(pf, p)
+                continue
+            keep = fa if data.get("keep_file", "A") in ("A", fa.name) else fb
+            other = fb if keep is fa else fa
+            p["base_hashes"] = {fa.name:vault.digest(raw_a),fb.name:vault.digest(raw_b)}
+            p["status"] = "pending"
+            p["proposed_content"] = data.get("merged_content") or ""
+            p["detail"]["stub_content"] = data.get("stub_content") or ""
+            p["detail"]["keep_file"] = keep.name
+            p["detail"]["stub_file"] = other.name
+            p["reason"] = data.get("reason", p["reason"])
             vault.write_json(pf, p)
-            continue
-        keep = fa if data.get("keep_file", "A") in ("A", fa.name) else fb
-        other = fb if keep is fa else fa
-        p["status"] = "pending"
-        p["proposed_content"] = data.get("merged_content") or ""
-        p["detail"]["stub_content"] = data.get("stub_content") or ""
-        p["detail"]["keep_file"] = keep.name
-        p["detail"]["stub_file"] = other.name
-        p["reason"] = data.get("reason", p["reason"])
-        vault.write_json(pf, p)
-        drafted.append(pf.name)
+            drafted.append(pf.name)
     return drafted
 
 

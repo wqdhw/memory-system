@@ -3,6 +3,9 @@ import contextlib
 import io
 import json
 import tempfile
+import sqlite3
+import sys
+import time
 import threading
 import unittest
 from http.client import HTTPConnection
@@ -15,6 +18,8 @@ import apply_review as review
 import curator
 import dashboard
 import harvest
+import recall
+from lib import index_health, monitor
 from lib import config, logminers, vault
 from lib.check import measure
 
@@ -204,6 +209,11 @@ class MemorySystem(unittest.TestCase):
                 self.assertEqual(request("note?file=..%2Fsecret.md")[0],400)
                 self.assertEqual(request("capture", {})[0],403)
                 headers = {"Content-Type":"application/json", "X-Memory-Token":stats["token"]}
+                self.assertEqual(request("repair",{})[0],403)
+                self.assertEqual(request("feedback",{})[0],403)
+                self.assertEqual(request("observations")[0],200)
+                with patch.object(index_health,"run_repair",return_value={"ready":1}):
+                    self.assertEqual(request("repair",{},headers),(200,{"ready":1}))
                 _, record = request("capture", dict(title="Example",type="user",body="demo"), headers)
                 _, plan = request("proposal?id="+record["id"])
                 res, _ = request("decide", dict(id=record["id"], action="approve", version=plan["version"]), headers)
@@ -212,3 +222,200 @@ class MemorySystem(unittest.TestCase):
             finally:
                 srv.shutdown()
                 worker.join()
+
+    def test_index_health_and_pending_journal(self):
+        path = self.root / "test.db"
+        with contextlib.closing(sqlite3.connect(path)) as db, patch.object(index_health, "database", return_value=path):
+            db.executescript("""
+                CREATE TABLE project(id, name, path, is_active);
+                CREATE TABLE entity(id, project_id, file_path, checksum);
+                CREATE TABLE search_index(entity_id, project_id);
+                CREATE TABLE search_vector_chunks(id, entity_id, project_id);
+                CREATE TABLE search_vector_embeddings_rowids(rowid INTEGER PRIMARY KEY);
+                INSERT INTO search_index VALUES (1,1);
+                INSERT INTO search_vector_chunks VALUES (11,1,1),(12,1,1);
+                INSERT INTO search_vector_embeddings_rowids VALUES (11),(12);
+                INSERT INTO entity VALUES (2,1,'elsewhere.md','old');
+            """)
+            db.execute("INSERT INTO project VALUES (1,'demo',?,1)",(str(self.mem),))
+            db.execute("INSERT INTO entity VALUES (1,1,'MEMORY.md',?)",(vault.digest(self.index.read_bytes()),))
+            db.commit()
+            ok = index_health.inspect_index()
+            self.assertEqual((ok["ready"],ok["extra"],ok["vectors"]),(1,["elsewhere.md"],2))
+            with patch.object(index_health.subprocess,"run") as proc:
+                self.assertEqual(index_health.run_repair(),ok)
+                proc.assert_not_called()
+            self.index.write_bytes(b"# Index\r\n")
+            self.assertEqual(index_health.inspect_index()["ready"],1)
+            index_health.remember(["MEMORY.md"])
+            self.assertIn("上次同步未完成",index_health.inspect_index()["issues"][0]["reasons"])
+            self.assertEqual(index_health.inspect_index(ignore_pending=True)["ready"],1)
+            index_health.remember([])
+            self.index.write_bytes(b"# Updated\n")
+            (self.mem/"new.md").write_bytes(b"new")
+            db.execute("DELETE FROM search_vector_embeddings_rowids WHERE rowid=11")
+            db.execute("DELETE FROM search_index")
+            db.commit()
+            bad = index_health.inspect_index()
+            self.assertNotEqual(ok["signature"],bad["signature"])
+            self.assertEqual(bad["ready"],0)
+            reasons = {r["file"]:r["reasons"] for r in bad["issues"]}
+            self.assertEqual(reasons["MEMORY.md"],["内容版本落后","无全文索引","向量不完整"])
+            self.assertEqual(reasons["new.md"],["缺少实体"])
+            db.execute("UPDATE project SET path='wrong'")
+            db.commit()
+            self.assertIn("error",index_health.run_repair())
+
+    def test_trace_privacy_feedback_and_expiry(self):
+        (self.mem/"private-name.md").write_text(note("不可记录标题","privatephrase 正文"),"utf-8")
+        self.assertIsInstance(dashboard.api_search({"q":"privatephrase"}),list)
+        self.assertEqual(monitor.fetch("search",7),[])
+        r = dashboard.api_search({"q":"privatephrase","trace":True})
+        self.assertIn("body",r["rows"][0]["fields"])
+        key = r["event"]
+        monitor.feedback(key,0,"opened")
+        monitor.feedback(key,0,"useful")
+        monitor.feedback(key,0,"irrelevant")
+        with self.assertRaises(ValueError):
+            monitor.feedback(key,-1,"useful")
+        monitor.track_search([],"cli",12345)
+        stats = monitor.trace_summary(r["rows"])
+        self.assertEqual((stats["count"],stats["opened"],stats["empty"],stats["p95"]),(2,1,1,12345))
+        self.assertEqual((stats["useful"],stats["irrelevant"]),(0,1))
+        monitor.feedback(key,0,"clear")
+        self.assertEqual(monitor.trace_summary([])["irrelevant"],0)
+        raw = (config.state_dir()/"observations.sqlite3").read_bytes()
+        for secret in ("privatephrase","private-name.md","不可记录标题","正文"):
+            self.assertNotIn(secret.encode(),raw)
+        self.cfg["basic_memory_project"]="other"
+        self.assertEqual(monitor.fetch("search",7),[])
+        with self.assertRaises(ValueError):
+            monitor.feedback(key,0,"opened")
+        self.cfg["basic_memory_project"]="demo"
+        with patch.object(monitor.time,"time",return_value=time.time()+31*monitor.DAY):
+            monitor.track_search([],"web",1)
+            self.assertEqual(len(monitor.fetch("search",90)),1)
+
+    def test_cli_opt_out_and_logging_failure(self):
+        with patch.object(sys,"argv",["recall.py","privatephrase","--no-log"]):
+            recall.main()
+        self.assertEqual(monitor.fetch("search",7),[])
+        with patch.object(monitor,"save",side_effect=sqlite3.OperationalError):
+            self.assertIsNone(dashboard.api_search(dict(q="test",trace=True))["event"])
+
+    def test_health_suite_matching_and_privacy(self):
+        cases = [dict(q="sensitive-question",expect="target.md")]
+        result = dict(total=1,errors=0,local1=100,results=[dict(q="sensitive-question",expect="target",
+                      local_hit=True,hit=False,rank_in_real=2)])
+        path = config.path("eval_golden.json")
+        vault.write_json(path,cases)
+        monitor.save_health(result,cases,dict(signature="hash",ready=2,total=2),1.5)
+        row, = monitor.health_history()
+        self.assertEqual(row["cases"][0]["q"], cases[0]["q"])
+        self.assertEqual(row["cases"][0]["rank"], 2)
+        self.assertEqual(row["index"],"hash")
+        cases[0]["q"]="different"
+        vault.write_json(path,cases)
+        row, = monitor.health_history()
+        self.assertFalse(row["same_suite"])
+        self.assertNotIn("q",row["cases"][0])
+        with self.assertRaises(ValueError):
+            monitor.save_health(result,cases,{})
+        raw=(config.state_dir()/"observations.sqlite3").read_bytes()
+        self.assertNotIn(b"sensitive-question",raw)
+        self.assertNotIn(b"target.md",raw)
+
+    def test_evidence_matched_only_in_current_batch(self):
+        rows=[dict(source=src,session="same",sid=sid,mid=mid,text=text,ts=1000)
+              for src,sid,mid,text in (("zcode_db","A","1","重复证据 A 证据原句"),
+                                       ("zcode_db","B","2","重复证据 B"),
+                                       ("opencode_db","C","3","第三条消息"))]
+        batch=harvest.group_sessions(rows)
+        self.assertEqual(len(batch),3)
+        action=dict(evidence=["重复证据","第三条消息","凭空捏造","证据原句","[REDACTED]"])
+        harvest.bind_evidence(action,batch)
+        self.assertEqual([(e["evidence_index"],e["session"],e["message"]) for e in action["_refs"]],
+                         [(1,"C","3"),(3,"A","1")])
+        self.assertNotIn("text",action["_refs"][0])
+        action["evidence_ids"]=["M2"]
+        harvest.bind_evidence(action,batch)
+        self.assertEqual(action["_refs"][0]["session"],"B")
+        harvest.bind_evidence(action,batch[1:2])
+        self.assertEqual(len(action["_refs"]),1)
+
+    def test_update_preserves_original_and_blocks_drift(self):
+        old=self.mem/"old.md"
+        old.write_text(note("old","已有正文"),"utf-8")
+        actions=[dict(op="UPDATE",target_file="old.md",addition_markdown="补充内容",content_markdown="丢弃")]
+        written,_=harvest.write_action_proposals(actions,[])
+        pid=written[0][0]
+        _,p=review.find_proposal(pid)
+        for line in ("已有正文","补充内容"):
+            self.assertIn(line,p["proposed_content"])
+        self.assertNotIn("丢弃",p["proposed_content"])
+        old.write_text(note("old","外部编辑"),"utf-8")
+        plan=review.preview(p)
+        self.assertIn("起草后",plan["warning"])
+        with self.assertRaises(ValueError):
+            review.decide(pid,"approve",plan["version"])
+        review.decide(pid,"reject",plan["version"])
+        self.assertIn("外部编辑",old.read_text("utf-8"))
+
+    def test_rejected_merge_not_recreated(self):
+        for name in ("a","b"):
+            (self.mem/f"{name}.md").write_text(note(name,"正文"),"utf-8")
+        prop=dict(id="merge-ab",kind="merge",status="awaiting_draft",reason="",target_files=["a.md","b.md"])
+        path=config.inbox_dir("merges")/"merge-ab.json"
+        vault.write_json(path,prop)
+        def reject_during_drafting(*args):
+            review.decide("merge-ab","reject",review.preview(prop)["version"])
+            return dict(op="NOOP")
+        with patch.object(harvest.llm,"chat_json",side_effect=reject_during_drafting):
+            self.assertEqual(harvest.draft_merge_pairs([path]),[])
+        self.assertFalse(path.exists())
+        self.assertTrue((config.inbox_dir("rejected")/path.name).exists())
+
+    def test_edit_time_does_not_verify_snapshot(self):
+        self.assertIsNone(vault.snapshot_age({"updated":"2020-01-01"},curator.TODAY))
+        text=note("snap","正文").replace("active","volatile\n  updated: 2020-01-01")
+        (self.mem/"snap.md").write_text(text,"utf-8")
+        self.assertEqual(curator.check_volatile(curator.load_memories(),30),[])
+
+    def test_bilingual_fields_and_word_boundaries(self):
+        (self.mem/"guide.md").write_text(note("Guide","Backup and recovery steps"),"utf-8")
+        (self.mem/"related.md").write_text(note("Place","A backupped file"),"utf-8")
+        result=dashboard.api_search({"q":"备份和恢复","trace":True})
+        self.assertFalse(result["has_id"])
+        self.assertEqual([n["file"] for n in result["rows"]],["guide.md"])
+        self.assertIn("related",result["rows"][0]["fields"])
+        self.assertIn("related",monitor.fetch("search",7)[0]["top"][0]["fields"])
+        (self.mem/"howto.md").write_text(note("手册","服务器配置与网络"),"utf-8")
+        self.assertEqual(dashboard.search("server settings")[0]["file"],"howto.md")
+        self.assertEqual(dashboard.search("serverless"),[])
+
+    def test_identifiers_do_not_fall_back_to_topic(self):
+        (self.mem/"topic.md").write_text(note("项目","部署说明，目录，服务器配置"),"utf-8")
+        (self.mem/"cases.md").write_text(note("条目","QA-9381 或者 项目鹤山-529"),"utf-8")
+        for query in ("QA-938 部署说明","QA-93812 服务器配置","部署项目鹤山-572 放在哪个目录"):
+            result=dashboard.api_search({"q":query,"trace":True})
+            self.assertTrue(result["has_id"])
+            self.assertEqual(result["rows"],[])
+        for query in ("qa-9381 部署说明","QA‑9381 和 ABC-200 的配置","项目鹤山-529 部署目录"):
+            self.assertEqual([r["file"] for r in dashboard.search(query)],["cases.md"])
+        self.assertEqual(dashboard.search("部署说明")[0]["file"],"topic.md")
+
+    def test_model_receives_batch_tags_and_local_ids_stay_local(self):
+        self.cfg["harvest"]["llm_batch_sessions"]=2
+        bundles=harvest.group_sessions([dict(source="zcode_db",session="private-title",sid="private-session",
+                                          mid="private-message",ts=1000,text="长期使用的工作习惯")])
+        with patch.object(harvest.llm,"chat_json",return_value={"actions":[dict(op="ADD",
+                          evidence=["长期使用的工作习惯"],evidence_ids=["M1"])]}) as model:
+            action,=harvest.distill(bundles,[])
+        self.assertEqual(action["_refs"][0]["message"],"private-message")
+        prompt=model.call_args.args[0][0]["content"]
+        self.assertIn("[M1 ",prompt)
+        self.assertNotIn("private-",prompt)
+        with patch.object(harvest.llm,"chat_json",return_value={"actions":[dict(op="UPDATE",
+                          target_file="old.md",content_markdown="rewrite everything")]}):
+            with self.assertRaises(ValueError):
+                harvest.distill(bundles,[])
