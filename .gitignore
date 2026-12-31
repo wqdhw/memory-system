@@ -1,0 +1,15 @@
+# ===== 数据与隐私（绝不入库）=====
+# 收件箱：含记忆提议正文（个人/工作上下文）
+inbox/
+# 报告与调度日志：含记忆统计与片段摘录
+reports/
+# 游标与本机运行状态
+state/
+# ===== 本机专属配置（含真实路径）=====
+config.json
+run_curator.bat
+run_harvest.bat
+# ===== Python =====
+__pycache__/
+*.pyc
+.venv/
