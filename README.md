@@ -84,6 +84,29 @@ schtasks /create /tn "MemoryCurator-Nightly" /tr "\"C:\Users\你\memory-system\r
 schtasks /create /tn "MemoryHarvest-Weekly"  /tr "\"C:\Users\你\memory-system\run_harvest.bat\"" /sc weekly /d SUN /st 21:00 /f
 ```
 
+## 可视化仪表盘（dashboard.py）
+
+实时观察记忆系统是否有效的本地页面：**每次刷新现读数据**，不是静态快照。
+
+```bash
+pythonw dashboard.py        # 然后打开 http://127.0.0.1:8390
+```
+
+内容：
+- **记忆图谱**：节点=每条记忆（颜色=type，虚线=volatile），边=wiki 链接，点节点看详情
+- **健康卡片**：记忆总数/状态分布、volatile 新鲜度（30 天内核实比例）、索引规模（实体/FTS/向量）、收件箱待审、**提议接受率**
+- **🩺 一键体检**：跑黄金检索集（`eval_golden.json`，10 题），三个口径——recall@1 严格 / 去索引@1（跳过 MEMORY.md 索引文件）/ 去索引@3，逐题显示命中名次和分数
+- **收件箱/审批历史** + **最近两份 curator/harvest 报告**全文
+
+开机自启（免管理员）：把 `launch_dashboard.vbs`（内容见下）放进启动文件夹 `shell:startup`：
+
+```vbs
+Set sh = CreateObject("WScript.Shell")
+sh.Run """C:\Users\你\.local\bm313-venv\Scripts\pythonw.exe"" ""C:\Users\你\memory-system\dashboard.py""", 0, False
+```
+
+体检暴露短板的实例：bge-small-en（英文模型）处理中文查询 recall@3 只有 60%，根因清晰可查（嵌入模型语言不匹配）——这正是"可视化观察有效性"的价值。
+
 ## 数据边界（重要）
 
 `.gitignore` 挡住了所有本机数据：`inbox/`（记忆提议正文）、`reports/`、`state/`（游标）、`config.json`（真实路径）、`run_*.bat`（真实路径）、`eval_golden.json`（个人问题）。**仓库里只有代码和脱敏模板。** 记忆内容本体（Markdown 目录）从来不在本仓库内。
