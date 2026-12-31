@@ -1,0 +1,231 @@
+"""本机记忆工作台。仅回环地址，写入由 apply_review 统一处理。"""
+import datetime as dt
+import json
+import os
+import re
+import secrets
+import sqlite3
+import subprocess
+import sys
+import threading
+from contextlib import closing
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from urllib.parse import parse_qs, urlsplit
+
+import frontmatter
+from filelock import FileLock
+
+import apply_review as review
+from lib import config, vault
+from lib.catalog import heading, load_memories, note_data, search
+
+PORT = 8390
+WEB = Path(__file__).with_name("web")
+TOKEN = secrets.token_urlsafe(32)
+HEALTH_LOCK = threading.Lock()
+LATEST = None
+
+
+def db_counts():
+    db = Path.home() / ".basic-memory" / "memory.db"
+    try:
+        with closing(sqlite3.connect(db.as_uri() + "?mode=ro", uri=True, timeout=1)) as con:
+            row = con.execute("SELECT id FROM project WHERE name=?", (config.load()["basic_memory_project"],)).fetchone()
+            if not row:
+                return {"error": "索引项目不存在"}
+            counts = {}
+            for key, table in (("entities", "entity"), ("fts", "search_index"), ("vectors", "search_vector_chunks")):
+                try:
+                    counts[key] = con.execute(f"SELECT COUNT(*) FROM {table} WHERE project_id=?", row).fetchone()[0]
+                except sqlite3.Error:
+                    counts[key] = None
+            return counts
+    except sqlite3.Error:
+        return {"error": "索引库暂不可用"}
+
+
+def inbox_summary():
+    rows = []
+    for _, p in review.all_proposals(history=True):
+        files = [Path(f).name for f in p.get("target_files") or [] if isinstance(f, str)]
+        title = heading(str(p.get("proposed_content") or "")) or " + ".join(Path(f).stem for f in files)
+        rows.append(dict(id=p["id"], title=title or p["id"], kind=p.get("kind"), status=p.get("status"),
+                         reason=str(p.get("reason") or ""), source=p.get("source", ""), files=files,
+                         at=p.get("applied_at") or p.get("rejected_at") or p.get("created_at", "")))
+    rows.sort(key=lambda r: str(r["at"]), reverse=True)
+    pending = [r for r in rows if r["status"] == "pending"]
+    applied = [r for r in rows if r["status"] == "applied"]
+    rejected = sum(r["status"] == "rejected" for r in rows)
+    count = len(applied) + rejected
+    return dict(rows=rows, pending=pending, pending_n=len(pending), applied=len(applied), rejected=rejected,
+                applied_log=applied[:8], accept_rate=round(len(applied)*100/count) if count else None)
+
+
+def last_runs():
+    runs = {"curator": None, "harvest": None}
+    log = config.path("reports/scheduler.log")
+    if log.exists():
+        with log.open("rb") as f:
+            f.seek(max(0, log.stat().st_size - 512 * 1024))
+            for line in f:
+                match = re.match(rb"--- (curator|harvest) exit (-?\d+) at (.+?) ---", line.strip())
+                if match:
+                    stamp = match[3].decode("ascii", "ignore")
+                    date = re.search(r"(\d{4})[/-](\d+)[/-](\d+).*?(\d+:\d{2}:\d{2})", stamp)
+                    if date:
+                        stamp = f"{date[1]}-{int(date[2]):02}-{int(date[3]):02} {date[4].zfill(8)}"
+                    runs[match[1].decode()] = {"exit": match[2].decode(), "at": stamp.strip()}
+    return runs
+
+
+def last_reports():
+    out = {}
+    for kind in ("curator", "harvest"):
+        files = sorted(config.path("reports").glob(f"*-{kind}.md"))
+        if files:
+            out[kind] = {"file": files[-1].name, "text": files[-1].read_text("utf-8", errors="replace")}
+    return out
+
+
+def api_stats():
+    cfg = config.load(refresh=True)
+    memories, skipped = load_memories()
+    days = cfg["curator"]["volatile_stale_days"]
+    statuses = dict(active=0, volatile=0, archived=0, other=0)
+    for m in memories:
+        statuses[m["status"] if m["status"] in statuses else "other"] += 1
+    volatile = statuses["volatile"]
+    fresh = sum(m["status"] == "volatile" and m["age"] is not None and 0 <= m["age"] <= days for m in memories)
+    return dict(now=f"{dt.datetime.now():%Y-%m-%d %H:%M:%S}", total=len(memories), skipped=skipped,
+                statuses=statuses, memories=memories, db=db_counts(), inbox=inbox_summary(),
+                freshness=dict(fresh=fresh, volatile=volatile, days=days, ratio=round(fresh*100/volatile) if volatile else None),
+                runs=last_runs(), reports=last_reports(), project=cfg["basic_memory_project"], token=TOKEN,
+                health=LATEST, checking=HEALTH_LOCK.locked())
+
+
+def capture(data):
+    title, body, kind = (str(data.get(k) or "").strip() for k in ("title", "body", "type"))
+    if not 1 <= len(title) <= 80 or not 1 <= len(body) <= 30000 or kind not in ("user", "environment", "project", "reference"):
+        raise ValueError("请检查标题、正文长度和记忆类型")
+    slug = re.sub(r"[^\w-]+", "-", title.lower()).strip("-")[:60]
+    if not slug or "\n" in title or "\r" in title:
+        raise ValueError("标题请使用单行文字")
+    target = vault.note_path(slug + ".md")
+    with FileLock(str(config.state_dir() / "review.lock"), timeout=5):
+        if target.exists() or any(target.name in row["files"] for row in inbox_summary()["pending"]):
+            raise ValueError("已有同名记忆或提议，请换个标题")
+        today = dt.date.today().isoformat()
+        post = frontmatter.Post(f"# {title}\n\n{body}")
+        post.metadata = dict(name=slug, title=title, description=body.splitlines()[0][:100],
+                             metadata=dict(node_type="memory", type=kind, status="active", created=today,
+                                           updated=today, origin="dashboard"))
+        pid = "new-" + slug + "-" + secrets.token_hex(6)
+        vault.write_json(config.inbox_dir("new-notes") / (pid + ".json"),
+                         dict(id=pid, kind="new", status="pending", source="dashboard", created_at=today,
+                              proposed_content=frontmatter.dumps(post, sort_keys=False), target_files=[str(target)],
+                              reason=post["description"], detail={"op": "ADD"}))
+    return {"id": pid, "message": "已存入收件箱，等待审批"}
+
+
+def api_health():
+    global LATEST
+    if not config.path("eval_golden.json").exists():
+        raise ValueError("请先在项目目录配置 eval_golden.json 评测题")
+    if not HEALTH_LOCK.acquire(blocking=False):
+        raise ValueError("体检正在运行，请稍后刷新")
+    try:
+        proc = subprocess.run([sys.executable, "-X", "utf8", "-m", "lib.check"], cwd=WEB.parent,
+                              capture_output=True, timeout=180, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        if proc.returncode or not proc.stdout.strip():
+            raise ValueError("体检失败，请检查评测文件和 Basic Memory 环境")
+        result = json.loads(proc.stdout.splitlines()[-1])
+        result["time"] = f"{dt.datetime.now():%Y-%m-%d %H:%M:%S}"
+        LATEST = result
+        return result
+    finally:
+        HEALTH_LOCK.release()
+
+
+class Handler(BaseHTTPRequestHandler):
+    def send_data(self, data, status=200, mime="application/json"):
+        if not isinstance(data, bytes):
+            data = json.dumps(data, ensure_ascii=False, default=str).encode()
+        self.send_response(status)
+        self.send_header("Content-Type", mime + "; charset=utf-8")
+        self.send_header("Content-Length", str(len(data)))
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Referrer-Policy", "no-referrer")
+        self.send_header("Cross-Origin-Resource-Policy", "same-origin")
+        self.send_header("Content-Security-Policy", "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
+                         "connect-src 'self'; img-src 'self' data:; frame-ancestors 'none'; base-uri 'none'; form-action 'none'")
+        self.end_headers()
+        self.wfile.write(data)
+
+    def handle_request(self):
+        host = self.headers.get("Host", "").lower()
+        port = self.server.server_port
+        if (host not in (f"127.0.0.1:{port}", f"localhost:{port}")
+                or self.headers.get("Origin", f"http://{host}") != f"http://{host}"
+                or self.headers.get("Sec-Fetch-Site") not in (None, "same-origin", "none")):
+            return self.send_data(dict(error="仅限本机同源访问"), 403)
+        url = urlsplit(self.path)
+        route = url.path
+        params = parse_qs(url.query)
+        if self.command == "POST":
+            if (self.headers.get("X-Memory-Token") != TOKEN or
+                    self.headers.get_content_type() != "application/json"):
+                return self.send_data(dict(error="请刷新页面后再试"), 403)
+            size = int(self.headers.get("Content-Length", "0"))
+            if not 0 < size <= 160000:
+                return self.send_data(dict(error="请求大小无效"), 413)
+            data = json.loads(self.rfile.read(size))
+            if route == "/api/capture":
+                return self.send_data(capture(data))
+            if route == "/api/decide":
+                return self.send_data(review.decide(data["id"], data["action"], data["version"], data.get("reason", "")))
+            if route == "/api/search":
+                return self.send_data(search(str(data["q"])[:256]))
+        else:
+            files = {"/": ("index.html", "text/html"), "/style.css": ("style.css", "text/css"),
+                     "/app.js": ("app.js", "text/javascript"), "/graph.js": ("graph.js", "text/javascript")}
+            if route in files:
+                file, mime = files[route]
+                return self.send_data((WEB / file).read_bytes(), mime=mime)
+            if route == "/api/stats":
+                return self.send_data(api_stats())
+            if route == "/api/health":
+                return self.send_data(api_health())
+            if route == "/api/note":
+                name = params["file"][0]
+                if name != Path(name).name:
+                    raise ValueError("文件名无效")
+                return self.send_data(dict(body=note_data(vault.note_path(name))[1]))
+            if route == "/api/proposal":
+                _, p = review.find_proposal(params["id"][0])
+                return self.send_data(dict(**review.preview(p), evidence=p.get("evidence") or [],
+                                           reason=p.get("reject_reason") or ""))
+        self.send_data(dict(error="未找到内容"), 404)
+
+    def do_GET(self):
+        try:
+            self.handle_request()
+        except (ConnectionAbortedError, ConnectionResetError, BrokenPipeError):
+            pass
+        except ValueError as exc:
+            self.send_data(dict(error=str(exc)[:160]), 400)
+        except (KeyError, FileNotFoundError):
+            self.send_data(dict(error="该条目不存在，请刷新"), 404)
+        except Exception:
+            self.send_data(dict(error="操作失败，请检查文件和本地配置后刷新"), 500)
+
+    do_POST = do_GET
+
+    def log_message(self, *args):
+        pass
+
+
+if __name__ == "__main__":
+    with ThreadingHTTPServer(("127.0.0.1", PORT), Handler) as server:
+        server.serve_forever()

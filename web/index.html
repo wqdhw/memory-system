@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>记忆系统 · 本地工作台</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='10' fill='%2300836d'/%3E%3Ccircle cx='16' cy='16' r='8' fill='none' stroke='white' stroke-width='3'/%3E%3C/svg%3E">
+  <link rel="stylesheet" href="/style.css">
+  <script type="module" src="/app.js"></script>
+</head>
+<body>
+  <header>
+    <div class="bar wrap">
+      <a class="brand" href="#home" aria-label="记忆系统首页">
+        <svg viewBox="0 0 40 40" fill="none" aria-hidden="true">
+          <rect width="40" height="40" rx="12" fill="#07856f"/>
+          <g stroke="#f0fffb" stroke-width="2" transform="translate(20 20) rotate(45)">
+            <rect x="-5" y="-14" width="10" height="28" rx="5"/>
+            <rect y="-5" x="-14" height="10" width="28" rx="5"/>
+          </g>
+          <circle cx="20" cy="20" r="3" fill="white"/>
+        </svg>记忆系统
+      </a>
+      <nav id="nav" aria-label="主导航"></nav>
+      <div class="tools">
+        <button class="search-btn" id="openSearch" aria-label="搜索记忆"></button>
+        <button class="iconbtn" id="theme"></button>
+        <span class="local"><i></i>本地运行</span>
+      </div>
+    </div>
+  </header>
+  <main class="wrap">
+    <div class="page-head">
+      <h1 id="title">系统总览</h1>
+      <div class="tools">
+        <span id="updated"></span>
+        <button class="iconbtn" id="refresh" title="刷新数据" aria-label="刷新数据"></button>
+        <button class="primary" id="capture">记录记忆</button>
+      </div>
+    </div>
+    <div id="notice" role="alert" hidden></div>
+    <div id="view"><div class="empty">正在读取本地记忆…</div></div>
+  </main>
+  <dialog id="modal" aria-labelledby="dialogTitle"></dialog>
+  <div id="toast" role="status" hidden></div>
+</body>
+</html>

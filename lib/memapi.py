@@ -20,9 +20,6 @@ def _default_project() -> str:
     return cfg_mod.load().get("basic_memory_project", "zcode-memory")
 
 
-DEFAULT_PROJECT = _default_project()
-
-
 async def _reindex_impl(project_name: str, sync_files: bool, embeddings: bool):
     from basic_memory import db
     from basic_memory.config import ConfigManager
@@ -71,10 +68,10 @@ async def _reindex_impl(project_name: str, sync_files: bool, embeddings: bool):
         await db.shutdown_db()
 
 
-def reindex(project: str = DEFAULT_PROJECT, sync_files: bool = True,
+def reindex(project: str | None = None, sync_files: bool = True,
             embeddings: bool = True) -> dict | None:
     """同步写文件到索引库并重建向量。夜间低频调用，别放进循环里。"""
-    return asyncio.run(_reindex_impl(project, sync_files, embeddings))
+    return asyncio.run(_reindex_impl(project or _default_project(), sync_files, embeddings))
 
 
 async def _embed_impl(texts: list[str]) -> list[list[float]]:
@@ -91,7 +88,7 @@ def embed_texts(texts: list[str]) -> list[list[float]]:
     return asyncio.run(_embed_impl(texts))
 
 
-def project_path(project: str = DEFAULT_PROJECT) -> Path:
+def project_path(project: str | None = None) -> Path:
     """项目对应的磁盘目录。"""
     from basic_memory.config import ConfigManager
-    return Path(ConfigManager().config.get_project_path(project))
+    return Path(ConfigManager().config.get_project_path(project or _default_project()))

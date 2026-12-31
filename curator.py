@@ -20,20 +20,9 @@ import frontmatter
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from lib import config as cfg_mod  # noqa: E402
-from lib import memapi  # noqa: E402
+from lib import memapi, vault  # noqa: E402
 
 TODAY = dt.date.today()
-
-
-def parse_date(value) -> dt.date | None:
-    if isinstance(value, dt.date):
-        return value
-    for fmt in ("%Y-%m-%d", "%Y/%m/%d", "%Y-%m-%d %H:%M", "%Y-%m-%dT%H:%M:%S"):
-        try:
-            return dt.datetime.strptime(str(value)[:19].strip(), fmt).date()
-        except ValueError:
-            continue
-    return None
 
 
 def load_memories():
@@ -42,14 +31,14 @@ def load_memories():
     max_chars = cfg_mod.load()["curator"]["embed_max_chars"]
     out = []
     for f in sorted(mem_dir.glob("*.md")):
-        if f.name.upper() == "MEMORY.MD":
+        if vault.is_index(f) or f.is_symlink():
             continue
         try:
             post = frontmatter.load(f)
         except Exception as e:
             print(f"[warn] 解析失败 {f.name}: {e}")
             continue
-        meta = post.metadata or {}
+        meta = vault.metadata(post)
         desc = meta.get("description", "")
         embed_text = f"{post.get('title') or meta.get('name') or f.stem}\n{desc}\n{post.content[:max_chars]}"
         out.append((f, post, embed_text))
@@ -60,15 +49,19 @@ def check_volatile(memories, stale_days):
     """volatile 快照过期 → archive 提议（proposed_content 已改好，审批即落盘）。"""
     proposals = []
     for f, post, _ in memories:
-        meta = post.metadata or {}
+        meta = vault.metadata(post)
         if str(meta.get("status", "")).lower() != "volatile":
             continue
-        verified = parse_date(meta.get("last_verified") or meta.get("updated"))
-        age = (TODAY - verified).days if verified else None
-        if age is not None and age <= stale_days:
+        age = vault.snapshot_age(meta, TODAY)
+        if age is not None and 0 <= age <= stale_days:
             continue
         # 构造归档版全文：status→archived，索引行同步改
-        new_post = frontmatter.Post(post.content, **{**meta, "status": "archived"})
+        new_post = frontmatter.Post(post.content)
+        new_post.metadata = dict(post.metadata)
+        if isinstance(new_post.get("metadata"), dict):
+            new_post["metadata"] = {**new_post["metadata"], "status": "archived"}
+        if "status" in post.metadata or not isinstance(new_post.get("metadata"), dict):
+            new_post["status"] = "archived"
         proposed_content = frontmatter.dumps(new_post, sort_keys=False)
         proposals.append({
             "id": f"archive-{f.stem}-{TODAY:%Y%m%d}",
@@ -97,6 +90,7 @@ def cosine(a, b):
 
 def check_similarity(memories, threshold):
     """两两相似度 > 阈值 → merge 候选对（awaiting_draft，等 harvest 起草）。"""
+    memories = [m for m in memories if vault.metadata(m[1]).get("status") != "archived"]
     if len(memories) < 2:
         return []
     from lib import memapi
@@ -131,36 +125,38 @@ def check_similarity(memories, threshold):
     return pairs
 
 
-def existing_proposal_ids():
-    ids = set()
-    for d in ("merges", "updates", "new-notes", "archive-proposals"):
+def existing_proposals():
+    for d in ("merges", "updates", "new-notes", "archive-proposals", "rejected"):
         for f in cfg_mod.inbox_dir(d).glob("*.json"):
             try:
-                ids.add(json.loads(f.read_text(encoding="utf-8")).get("id"))
-            except Exception:
-                ids.add(f.stem)
-    return ids
+                proposal = json.loads(f.read_text(encoding="utf-8"))
+                if isinstance(proposal, dict):
+                    yield proposal
+            except (OSError, ValueError):
+                print(f"[warn] 无法读取提议 {f.name}")
+
+
+def proposal_key(p):
+    return (p.get("kind"), tuple(sorted(Path(t).name.casefold() for t in p.get("target_files", []))))
 
 
 def write_proposals(kind_dir, proposals):
-    """写提议文件，跳过 inbox 里已有的（按 id 去重）。"""
-    have = existing_proposal_ids()
+    existing = list(existing_proposals())
+    ids = {p.get("id") for p in existing}
+    waiting = {proposal_key(p) for p in existing if p.get("status") in ("pending", "awaiting_draft")}
     written = []
     for p in proposals:
-        if p["id"] in have:
-            continue
         out = cfg_mod.inbox_dir(kind_dir) / f"{p['id']}.json"
-        out.write_text(json.dumps(p, ensure_ascii=False, indent=2), encoding="utf-8")
+        if p["id"] in ids or out.exists() or proposal_key(p) in waiting:
+            continue
+        vault.write_json(out, p)
+        waiting.add(proposal_key(p))
         written.append(out)
     return written
 
 
 def build_report(stale, merges, reindex_stats):
-    inbox_pending = sum(
-        1 for d in ("merges", "updates", "new-notes", "archive-proposals")
-        for f in cfg_mod.inbox_dir(d).glob("*.json")
-        if json.loads(f.read_text(encoding="utf-8")).get("status") == "pending"
-    )
+    inbox_pending = sum(p.get("status") == "pending" for p in existing_proposals())
     lines = [
         f"# 记忆整理报告 {TODAY:%Y-%m-%d}",
         "",

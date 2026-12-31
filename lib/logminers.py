@@ -9,6 +9,7 @@
 """
 import datetime as dt
 import json
+from itertools import groupby
 import re
 import shutil
 import sqlite3
@@ -16,10 +17,12 @@ import tempfile
 from pathlib import Path
 
 from lib import config as cfg_mod
+from lib.vault import write_json
 
 # ---------- 脱敏 ----------
 
 _SECRET_PATTERNS = [
+    re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----.*?(?:-----END [A-Z ]*PRIVATE KEY-----|\Z)", re.S),
     re.compile(r"sk-[A-Za-z0-9_\-]{8,}"),
     re.compile(r"(?i)(api[_-]?key|apikey|access[_-]?token|refresh[_-]?token|secret|passwd|password|pwd|token)\s*[=:：]\s*\S+"),
     re.compile(r"(?i)bearer\s+[A-Za-z0-9._\-]{10,}"),
@@ -80,7 +83,7 @@ def _load_cursors() -> dict:
 def save_cursors(cursors: dict):
     cursors["updated_at"] = dt.datetime.now().isoformat(timespec="seconds")
     f = cfg_mod.state_dir() / "cursors.json"
-    f.write_text(json.dumps(cursors, ensure_ascii=False, indent=2), encoding="utf-8")
+    write_json(f, cursors)
 
 
 def default_since_ms(days: int) -> int:
@@ -237,48 +240,42 @@ def collect(days: int | None = None, apply_caps: bool = True) -> list[dict]:
         if not sconf.get("enabled"):
             continue
         since = max(floor, int(cursors.get(source, 0) or 0))
-        count, mx = 0, since
+        count = 0
         for m in iter_fn(since):
+            if m["ts"] <= since:
+                continue
+            m["session"] = clean(m["session"], 240)
             m["text"] = clean(m["text"], hconf["max_chars_per_msg"])
             if m["text"]:
                 msgs.append(m)
                 count += 1
-                mx = max(mx, m["ts"])
-        new_max[source] = mx
         print(f"[harvest] {source}: 自游标 {since} 起取到 {count} 条")
 
+    msgs.sort(key=lambda m: (m["ts"], m["source"]))
     if apply_caps:
-        msgs.sort(key=lambda m: m["ts"])
-        # 每会话条数上限
-        per_cap = hconf["max_user_msgs_per_session"]
-        seen_per: dict[str, int] = {}
-        kept = []
-        for m in msgs:
-            k = f"{m['source']}::{m['session']}"
-            if seen_per.get(k, 0) >= per_cap:
-                continue
-            seen_per[k] = seen_per.get(k, 0) + 1
-            kept.append(m)
-        msgs = kept
-        # 总字符上限（保最新）
-        total_cap = hconf["max_total_chars"]
-        total = 0
-        tail = []
-        for m in reversed(msgs):
-            total += len(m["text"])
-            if total > total_cap:
-                break
-            tail.append(m)
-        msgs = list(reversed(tail))
-        new_max = _recompute_max(msgs, new_max)
-
+        msgs = capped_prefix(msgs, hconf)
+    for m in msgs:
+        new_max[m["source"]] = m["ts"]
     collect.new_max = new_max
     return msgs
 
 
-def _recompute_max(msgs, prev_max):
-    """限流后重算各源真正见过的最大时间戳（防止丢消息）。"""
-    out = dict(prev_max)
-    for m in msgs:
-        out[m["source"]] = max(out.get(m["source"], 0), m["ts"])
-    return out
+def capped_prefix(msgs, conf):
+    """每个源仅消费连续前缀。相同毫秒作为一组，剩余数据下次再读。"""
+    counts, blocked, kept = {}, set(), []
+    total = 0
+    for (_, source), rows in groupby(msgs, key=lambda m: (m["ts"], m["source"])):
+        if source in blocked:
+            continue
+        batch = list(rows)
+        size = sum(len(m["text"]) for m in batch)
+        sessions = [(source, m["session"]) for m in batch]
+        if ((kept and total + size > conf["max_total_chars"]) or
+                any(counts.get(k, 0) >= conf["max_user_msgs_per_session"] for k in sessions)):
+            blocked.add(source)
+            continue
+        kept.extend(batch)
+        total += size
+        for k in sessions:
+            counts[k] = counts.get(k, 0) + 1
+    return kept

@@ -23,7 +23,7 @@ import frontmatter
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from lib import config as cfg_mod  # noqa: E402
-from lib import llm, logminers  # noqa: E402
+from lib import llm, logminers, vault  # noqa: E402
 
 TODAY = dt.date.today()
 
@@ -33,13 +33,13 @@ def load_existing_memories():
     mem_dir = Path(cfg_mod.load()["memory_dir"])
     out = []
     for f in sorted(mem_dir.glob("*.md")):
-        if f.name.upper() == "MEMORY.MD":
+        if vault.is_index(f) or f.is_symlink():
             continue
         try:
             post = frontmatter.load(f)
         except Exception:
             continue
-        meta = post.metadata or {}
+        meta = vault.metadata(post)
         out.append({
             "file": f.name,
             "name": meta.get("name", f.stem),
@@ -63,19 +63,16 @@ def group_sessions(msgs):
         for m in items:
             ts = dt.datetime.fromtimestamp(m["ts"] / 1000).strftime("%m-%d %H:%M") if m["ts"] else "??"
             chunk = f"[{ts}] {m['text']}"
-            if total + len(chunk) > hconf["max_session_chars"]:
-                lines.append("…（本会话过长，已截断）")
-                break
+            if lines and total + len(chunk) > hconf["max_session_chars"]:
+                lines, total = [], 0
+            if not lines:
+                bundles.append({"key": key, "source": m["source"], "session": m["session"],
+                                "first_ts": m["ts"], "lines": lines})
             lines.append(chunk)
-            total += len(chunk)
-        bundles.append({
-            "key": key,
-            "source": items[0]["source"],
-            "session": items[0]["session"],
-            "first_ts": items[0]["ts"],
-            "last_ts": items[-1]["ts"],
-            "text": "\n".join(lines),
-        })
+            total += len(chunk) + 1
+            bundles[-1]["last_ts"] = m["ts"]
+    for b in bundles:
+        b["text"] = "\n".join(b.pop("lines"))
     return bundles
 
 
@@ -134,7 +131,7 @@ def distill(bundles, memories):
             f"### 会话 {b['key']}\n{b['text']}" for b in chunk
         )
         prompt = DISTILL_PROMPT.format(
-            memory_list=memory_list_text(memories),
+            memory_list=logminers.redact(memory_list_text(memories)),
             session_text=session_text,
             today=f"{TODAY:%Y-%m-%d}",
         )
@@ -143,9 +140,11 @@ def distill(bundles, memories):
         try:
             data = llm.chat_json([{"role": "user", "content": prompt}])
         except Exception as e:
-            print(f"[harvest] !! 本批次 LLM 失败，跳过（不推进游标）: {type(e).__name__}: {e}")
+            print(f"[harvest] !! 本批次 LLM 失败，跳过（不推进游标）: {type(e).__name__}")
             raise
-        actions = data.get("actions") or []
+        actions = data.get("actions")
+        if not isinstance(actions, list) or not actions:
+            raise ValueError("缺少有效的 actions，保留游标供下次重试")
         for a in actions:
             a["_batch_keys"] = [b["key"] for b in chunk]
         all_actions.extend(actions)
@@ -160,7 +159,6 @@ def slugify(name: str) -> str:
 
 def write_action_proposals(actions, memories):
     """把 ADD/UPDATE 写成可审批的提议（带 diff）；NOOP 只进统计。"""
-    mem_dir = Path(cfg_mod.load()["memory_dir"])
     # 去重：同目标文件已有 pending/awaiting 提议则跳过（防游标未推进时重复起草）
     have_targets = set()
     for d in ("new-notes", "updates"):
@@ -171,7 +169,7 @@ def write_action_proposals(actions, memories):
                 continue
             if pp.get("status") in ("pending", "awaiting_draft"):
                 for tf in pp.get("target_files", []):
-                    have_targets.add(Path(tf).name)
+                    have_targets.add(Path(tf).name.casefold())
     written, noop = [], 0
     for a in actions:
         op = (a.get("op") or "").upper()
@@ -179,32 +177,36 @@ def write_action_proposals(actions, memories):
             noop += 1
             continue
         if op == "ADD":
-            title = a.get("title") or "untitled"
-            fname = title if str(title).endswith(".md") else slugify(title) + ".md"
-            target = mem_dir / fname
-            kind_dir, pid = "new-notes", f"new-{Path(fname).stem}-{TODAY:%Y%m%d}"
-            old_content = None
-        elif op == "UPDATE":
-            fname = Path(a.get("target_file") or "").name
-            target = mem_dir / fname
-            if not target.exists():
-                print(f"[harvest] !! UPDATE 目标不存在，降级为 NOOP: {fname}")
+            title = str(a.get("title") or "").strip()
+            if not title or Path(title).name != title:
+                raise ValueError("新增记忆缺少有效标题")
+            fname = slugify(re.sub(r"(?i)\.md$", "", title)) + ".md"
+            target = vault.note_path(fname)
+            if target.exists():
+                print(f"[harvest] 跳过已有文件 {fname}")
                 noop += 1
                 continue
+            kind_dir, pid = "new-notes", f"new-{target.stem}-{TODAY:%Y%m%d}"
+            old_content = None
+        elif op == "UPDATE":
+            fname = a.get("target_file") or ""
+            target = vault.note_path(fname)
+            if fname != target.name or not target.is_file():
+                raise ValueError("UPDATE 目标不是已有记忆")
             kind_dir, pid = "updates", f"upd-{target.stem}-{TODAY:%Y%m%d}"
             old_content = target.read_text(encoding="utf-8")
-        if fname and Path(fname).name in have_targets:
-            print(f"[harvest] 跳过（inbox 已有同目标提议）: {fname}")
-            noop += 1
-            continue
         else:
+            raise ValueError("未知的提议类型")
+        out = cfg_mod.inbox_dir(kind_dir) / f"{pid}.json"
+        if fname.casefold() in have_targets or out.exists() or (cfg_mod.inbox_dir("rejected") / out.name).exists():
+            print(f"[harvest] 跳过同目标提议: {fname}")
             noop += 1
             continue
 
         proposed = a.get("content_markdown") or ""
-        if not proposed.strip():
-            noop += 1
-            continue
+        post = frontmatter.loads(proposed)
+        if not post.content.strip() or not post.metadata:
+            raise ValueError("提议缺少正文或元数据")
         diff = ""
         if old_content is not None:
             diff = "\n".join(difflib.unified_diff(
@@ -225,8 +227,10 @@ def write_action_proposals(actions, memories):
             "evidence": a.get("evidence", []),
             "detail": {"op": op},
         }
-        out = cfg_mod.inbox_dir(kind_dir) / f"{pid}.json"
-        out.write_text(json.dumps(proposal, ensure_ascii=False, indent=2), encoding="utf-8")
+        if diff:
+            proposal["detail"]["diff"] = diff
+        vault.write_json(out, proposal)
+        have_targets.add(fname.casefold())
         written.append((pid, op, out.name))
     return written, noop
 
@@ -251,30 +255,36 @@ MERGE_PROMPT = """你是记忆管家。下面是同一个记忆库里被判定�
 
 def draft_merge_pairs(pairs):
     """给 curator 留下的 awaiting_draft 合并对起草（周日晚跑）。"""
-    mem_dir = Path(cfg_mod.load()["memory_dir"])
     drafted = []
     for pf in pairs:
         p = json.loads(pf.read_text(encoding="utf-8"))
         if p.get("status") != "awaiting_draft" or p.get("kind") != "merge":
             continue
-        fa, fb = [Path(x) for x in p["target_files"]]
+        fa, fb = [vault.note_path(x) for x in p["target_files"]]
         if not fa.exists() or not fb.exists():
             continue
         ca, cb = fa.read_text(encoding="utf-8"), fb.read_text(encoding="utf-8")
         if len(ca) + len(cb) > 24000:
             print(f"[harvest] 合并对过长跳过起草: {fa.name}/{fb.name}")
             continue
-        prompt = MERGE_PROMPT.format(fa=fa.name, fb=fb.name, ca=ca[:11000], cb=cb[:11000],
+        prompt = MERGE_PROMPT.format(fa=fa.name, fb=fb.name, ca=logminers.redact(ca), cb=logminers.redact(cb),
                                      today=f"{TODAY:%Y-%m-%d}")
         try:
             data = llm.chat_json([{"role": "user", "content": prompt}])
         except Exception as e:
-            print(f"[harvest] !! 合并对起草失败 {fa.name}: {e}")
+            print(f"[harvest] !! 合并对起草失败 {fa.name}: {type(e).__name__}")
             continue
-        if (data.get("op") or "").upper() != "MERGE":
+        op = (data.get("op") or "").upper()
+        if op == "MERGE":
+            if (data.get("keep_file") not in ("A", "B", fa.name, fb.name) or
+                    not all(str(data.get(k) or "").strip() for k in ("merged_content", "stub_content"))):
+                continue
+        elif op != "NOOP":
+            continue
+        else:
             p["status"] = "noop-reviewed"
             p["reason"] = f"LLM 复核：{data.get('reason', '应保留两条')}"
-            pf.write_text(json.dumps(p, ensure_ascii=False, indent=2), encoding="utf-8")
+            vault.write_json(pf, p)
             continue
         keep = fa if data.get("keep_file", "A") in ("A", fa.name) else fb
         other = fb if keep is fa else fa
@@ -284,18 +294,19 @@ def draft_merge_pairs(pairs):
         p["detail"]["keep_file"] = keep.name
         p["detail"]["stub_file"] = other.name
         p["reason"] = data.get("reason", p["reason"])
-        pf.write_text(json.dumps(p, ensure_ascii=False, indent=2), encoding="utf-8")
+        vault.write_json(pf, p)
         drafted.append(pf.name)
     return drafted
 
 
-def build_report(bundles, actions, written, noop, merge_drafted):
-    counts = {"ADD": 0, "UPDATE": 0, "NOOP": noop}
+def build_report(bundles, actions, written, noop, merge_drafted, failed=False):
+    counts = {op: sum(a["op"].upper() == op for a in actions) for op in ("ADD", "UPDATE", "NOOP")}
     lines = [
         f"# 记忆提取报告 {TODAY:%Y-%m-%d}",
         "",
         f"- 会话片段：{len(bundles)} 组",
-        f"- LLM 建议：ADD {counts['ADD']} / UPDATE {counts['UPDATE']} / NOOP {noop}",
+        f"- LLM 建议：ADD {counts['ADD']} / UPDATE {counts['UPDATE']} / NOOP {counts['NOOP']}",
+        "- 提取失败，未推进游标" if failed else f"- 跳过重复等提议：{noop - counts['NOOP']} 项",
         f"- 新提议落盘：{len(written)} 项（inbox 待审批）",
         f"- 合并对起草：{len(merge_drafted)} 个",
         "",
@@ -316,6 +327,7 @@ def main():
 
     print(f"[harvest] {TODAY} 开始提取（{'dry-run' if args.dry_run else '游标模式'}）")
 
+    failed = False
     msgs = logminers.collect(days=args.days)
     print(f"[harvest] 收到 {len(msgs)} 条用户消息")
     if msgs:
@@ -328,8 +340,9 @@ def main():
             print(f"[harvest] 落盘提议 {len(written)} 项，NOOP {noop} 条")
         except Exception as e:
             # LLM 失败：不推进游标（collect.new_max 不落盘），照常继续合并起草与报告
-            print(f"[harvest] !! 蒸馏失败，游标不推进，稍后重试: {e}")
-            bundles, actions, written, noop = bundles, [], [], 0
+            print(f"[harvest] !! 蒸馏失败，游标不推进，稍后重试: {type(e).__name__}")
+            failed = True
+            actions, written, noop = [], [], 0
     else:
         bundles, actions, written, noop = [], [], [], 0
 
@@ -339,11 +352,13 @@ def main():
         merge_drafted = draft_merge_pairs(pairs)
         print(f"[harvest] 合并对起草完成 {len(merge_drafted)} 个")
 
-    report = build_report(bundles, actions, written, noop, merge_drafted)
+    report = build_report(bundles, actions, written, noop, merge_drafted, failed)
     out = cfg_mod.reports_dir() / f"{TODAY:%Y-%m-%d}-harvest.md"
     out.write_text(report, encoding="utf-8")
     print(f"[harvest] 报告已写 {out}")
 
+    if failed:
+        raise SystemExit(1)
     if not args.dry_run and msgs:
         cursors = logminers._load_cursors()
         cursors.update(logminers.collect.new_max)

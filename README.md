@@ -22,13 +22,32 @@
       reports/ 日报                    apply_review.py 审批闸门
 ```
 
+## 本地记忆工作台
+
+在配置好的 Python 3.13 环境中运行 `python dashboard.py`，打开 [本地工作台](http://127.0.0.1:8390/)。Windows 可复制 `run_dashboard.bat.example` 为 `run_dashboard.bat` 并填写本机路径。服务只监听回环地址。前端静态文件在 `web/`，无需 npm 或 CDN。
+
+- **查找**　按 `Ctrl K` 搜索标题、文件名、描述和正文。搜索按中日韩双字词组、英文单词和完整短语排序，归档记忆降权。记忆库可以按类型和状态筛选。
+- **浏览**　点图谱节点阅读正文和双向关联。拖动画布平移，按加减键缩放，或切换列表。虚线环表示快照。总数排除配置的索引页，索引实体按 Basic Memory 项目统计。
+- **记录**　“记录记忆”只生成本地待审提议。通过收件箱预览正文、差异和证据。合并提议同时显示两个文件。驳回可以附原因。
+- **批准**　网页二次确认后与命令行共用 `apply_review.py`。预览后文件变化需重新确认。原件和旧索引备份在 `inbox/applied-backups/<id>/`，写入中发生异常时尝试回滚。索引刷新失败会另行提示，已写入的 Markdown 会保留。
+- **评测**　将 `eval_golden.example.json` 复制为本地 `eval_golden.json`，替换为自己的问题与目标文件名。在“检索体检”中对比本地全文首位、Basic Memory 原始首位、去索引首位和前三命中率。按笔记去重，执行异常单独计数。结果只留在服务内存中。
+
+其他助手可以直接读取 Markdown 或用只读命令检索，无需启动网页。示例在仓库根目录执行。
+
+```bash
+python recall.py "项目 备份位置" -k 3 --json
+python -m unittest discover -s tests -v
+```
+
+网页、命令行全文搜索、预览和评测都无需调用提取模型。原有周度 `harvest.py` 会将选中的会话片段、记忆清单、候选合并正文等交给 `config.json` 配置的模型服务。正则脱敏有局限，启用前请核对来源、服务和数据范围。`--dry-run` 仍会调用模型、生成提议和报告，仅跳过保存游标。提取失败时任务非零退出，保留原游标。每个来源按时间连续读取，超限部分留到下轮，同一毫秒的记录一起处理。
+
 ## 组件
 
 | 文件 | 职责 | 调度 |
 |---|---|---|
 | `curator.py` | volatile 快照过期检查（>30 天提议归档）、fastembed 相似度聚类（>0.85 提议合并）、重建 basic-memory 索引、日报 | 每晚 22:30（无 LLM） |
 | `harvest.py` | 增量读取会话日志 → GLM 蒸馏出 ADD/UPDATE/NOOP 建议（带溯源证据）；为相似合并对起草合并稿 | 每周日 21:00（有 LLM） |
-| `apply_review.py` | inbox 审批闸门：`--list / --show / --approve / --reject`。approve 时自动备份原件→原子写入→同步 MEMORY.md 索引行→子进程重索引 | 手动 / agent 代审 |
+| `apply_review.py` | inbox 审批闸门：`--list / --show / --approve / --reject`。approve 时自动备份原件→原子写入→同步 MEMORY.md 索引行→子进程刷新当前项目索引 | 手动 / agent 代审 |
 | `lib/memapi.py` | basic-memory 0.20.x 进程内 API（嵌入向量、reindex 装配） | — |
 | `lib/logminers.py` | 四个会话日志源的增量读取器（SQLite 成对拷贝只读 + 密钥脱敏） | — |
 | `lib/llm.py` | OpenAI 兼容客户端；API key 运行时从外部 JSON 读取，绝不落盘 | — |
@@ -41,7 +60,7 @@
 # 1) 建 venv（uv 可以用自家镜像拉 Python 3.13）
 uv venv --python 3.13 %USERPROFILE%\.local\bm313-venv
 %USERPROFILE%\.local\bm313-venv\Scripts\python.exe -m ensurepip --upgrade
-%USERPROFILE%\.local\bm313-venv\Scripts\python.exe -m pip install "basic-memory==0.20.3" "fastmcp==3.0.1"
+%USERPROFILE%\.local\bm313-venv\Scripts\python.exe -m pip install "basic-memory==0.20.3" "fastmcp==3.0.1" "filelock>=3"
 
 # 2) 配置
 copy config.example.json config.json   # 填入真实路径
@@ -67,9 +86,9 @@ schtasks /create /tn "MemoryHarvest-Weekly"  /tr "\"C:\Users\你\memory-system\r
 
 ## 数据边界（重要）
 
-`.gitignore` 挡住了所有本机数据：`inbox/`（记忆提议正文）、`reports/`、`state/`（游标）、`config.json`（真实路径）、`run_*.bat`（真实路径）。**仓库里只有代码和脱敏模板。** 记忆内容本体（Markdown 目录）从来不在本仓库内。
+`.gitignore` 挡住了所有本机数据：`inbox/`（记忆提议正文）、`reports/`、`state/`（游标）、`config.json`（真实路径）、`run_*.bat`（真实路径）、`eval_golden.json`（个人问题）。**仓库里只有代码和脱敏模板。** 记忆内容本体（Markdown 目录）从来不在本仓库内。
 
-安全机制：所有文本进 LLM 前过密钥正则脱敏（`lib/logminers.redact`）；SQLite 源先成对拷贝 db+wal 再只读；LLM 的 key 运行时从外部 JSON 读，不进代码。
+安全机制：会话文本、记忆清单和合并正文进 LLM 前做常见密钥模式脱敏（`lib/logminers.redact`）；SQLite 源先成对拷贝 db+wal 再只读；LLM 的 key 运行时从外部 JSON 读，不进代码。
 
 ## 已知坑（踩过并修掉的）
 
