@@ -39,9 +39,36 @@ python recall.py "项目 备份位置" -k 3 --json
 python -m unittest discover -s tests -v
 ```
 
-网页、命令行全文搜索、预览和评测都无需调用提取模型。原有周度 `harvest.py` 会将选中的会话片段、记忆清单、候选合并正文等交给 `config.json` 配置的模型服务。正则脱敏有局限，启用前请核对来源、服务和数据范围。`--dry-run` 仍会调用模型、生成提议和报告，仅跳过保存游标。提取失败时任务非零退出，保留原游标。每个来源按时间连续读取，超限部分留到下轮，同一毫秒的记录一起处理。
+网页、命令行检索、预览和评测都无需调用提取模型。原有周度 `harvest.py` 会将选中的会话片段、记忆清单、候选合并正文等交给 `config.json` 配置的模型服务。正则脱敏有局限，启用前请核对来源、服务和数据范围。`--dry-run` 仍会调用模型、生成提议和报告，仅跳过保存游标。提取失败时任务非零退出，保留原游标。每个来源按时间连续读取，超限部分留到下轮，同一毫秒的记录一起处理。
 
-## 观测中心（v0.3）
+## 多语言混合检索（v0.4）
+
+启用后，工作台和 `recall.py` 默认使用混合检索。按 `Ctrl K` 可以切换全文、语义与混合模式。网页在本机浏览器记住选择。点击结果能看到全文与语义排名，语义相似度只衡量文本接近程度。Basic Memory 的索引、向量模型、MCP 检索和原有体检保持独立。
+
+### 安装与回退
+
+复用项目的 Python 3.13 环境。现有环境如已包含 numpy、onnxruntime 和 tokenizers，则无需重新安装。仅下载步骤需要联网，模型文件合计约 135 MB。
+
+```bash
+python -m lib.fetch_model
+python -m lib.semantic --build
+python -m lib.semantic
+python recall.py "备份目录在哪" --mode hybrid --no-log
+python recall.py "backup directory" --mode semantic --json
+python recall.py "备份" --mode lexical
+python -m lib.benchmark
+```
+
+下载器校验两个文件的长度及 SHA-256，再替换本地文件。默认使用 [Xenova 的 ONNX 量化版](https://huggingface.co/Xenova/paraphrase-multilingual-MiniLM-L12-v2)，也可以指定 `--source modelscope`。首次建库后，批准提议与夜间整理会尝试刷新已启用的语义索引。在编辑器中直接改过笔记时，可到观测中心点击“同步语义索引”。索引过期、缺少模型或加载失败时，搜索自动回退全文，命令行在标准错误上提示。选择全文可立即停用本次语义检索。没有下载或建立索引时，工作台仍可使用。
+
+### 排名与对比
+
+- 全文模式保留原有中文双字词组、英文词与中英词表。语义模式使用 [多语言 MiniLM](https://huggingface.co/sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2) 在本机对标题摘要和重叠正文片段编码，按笔记去重。编号查询在三种模式下都要满足编号约束。
+- 混合模式用加权倒数排名融合两路候选。词面证据越弱，其排名权重越低。强词面候选接近时会在前三保留两个位置。语义最低分 0.32、正文块和归档各降权 0.10，属于可调的经验参数。没有可用语义候选且全文证据很弱时可能留空，仍可能漏掉正确记忆或返回无关内容。
+- “运行对比”用本地 `eval_golden.json` 比较三种模式，耗时取模型和语料预加载后的排序中位数。普通“运行体检”另行比较全文和 Basic Memory。前者的可选扩展题放在 `eval_challenge.json`，字段 `base` 为 `lib.monitor.suite_id(golden)`，`cases` 中每行带 `group`、`q`、`expect`。带目标的组可用 `named`、`weak`、`english`、`additional`，`negative` 和 `other` 的目标填 `null`。更换原题时自动跳过不匹配的扩展题。
+- 本机对比记录保留分组、名次、空结果和耗时等指标，原题由当前匹配的题集补全。对比不会写入日常搜索统计。模型、向量与题集仅保存在本机。向量可反映内容，也应按私有数据保护。兼容既有调用，HTTP 搜索未指定 `mode` 时仍按全文返回数组，设置 `trace: true` 才会记录并返回实际模式和回退原因。
+
+## 观测中心
 
 打开 [观测中心](http://127.0.0.1:8390/#observe)，可查看索引差异、检索记录和同一题集的历史成绩。
 

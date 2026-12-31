@@ -153,7 +153,9 @@ def apply_changes(pf, p, before, changes):
 def reindex():
     from lib.index_health import run_repair
     status = run_repair()
-    return not any(status.get(k) for k in ("issues","error","warning"))
+    from lib.semantic import refresh_if_enabled
+    semantic_ok = refresh_if_enabled()
+    return semantic_ok and not any(status.get(k) for k in ("issues","error","warning"))
 
 
 def decide(pid, action, version, reason=""):

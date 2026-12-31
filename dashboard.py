@@ -17,7 +17,7 @@ import frontmatter
 from filelock import FileLock
 
 import apply_review as review
-from lib import config, vault, monitor, index_health
+from lib import config, vault, monitor, index_health, semantic, hybrid, benchmark
 from lib.retrieval import identifiers
 from lib.catalog import heading, load_memories, note_data, search
 
@@ -37,19 +37,23 @@ def observations():
     try:
         history = monitor.health_history()
         traces = monitor.trace_summary(memories)
+        state = semantic.status()
+        comparison = benchmark.latest(state)
     except (OSError,sqlite3.Error):
         raise ValueError("本机观测记录暂不可用，检索与记忆库仍可使用")
-    return dict(db=db_counts(), history=history, traces=traces, checking=HEALTH_LOCK.locked())
+    return dict(db=db_counts(), history=history, traces=traces, checking=HEALTH_LOCK.locked(),
+                semantic=state, comparison=comparison)
 
 
 def api_search(data):
     query = str(data["q"]).strip()[:256]
     start = time.perf_counter()
-    rows = search(query)
+    rows, mode, warning = hybrid.run(query, data.get("mode", "lexical"))
     elapsed = round((time.perf_counter()-start)*1000,2)
-    event = monitor.track_search(rows, "web", elapsed) if query and data.get("trace") else None
+    event = monitor.track_search(rows, "web", elapsed, mode, bool(warning)) if query and data.get("trace") else None
     if data.get("trace"):
-        return dict(rows=rows,event=event,ms=elapsed,has_id=bool(identifiers(query)))
+        return dict(rows=rows,event=event,ms=elapsed,has_id=bool(identifiers(query)),
+                    mode=mode,warning=warning)
     return rows
 
 
@@ -109,7 +113,8 @@ def api_stats():
                 statuses=statuses, memories=memories, db=db_counts(), inbox=inbox_summary(),
                 freshness=dict(fresh=fresh, volatile=volatile, days=days, ratio=round(fresh*100/volatile) if volatile else None),
                 runs=last_runs(), reports=last_reports(), project=cfg["basic_memory_project"], token=TOKEN,
-                health=LATEST, checking=HEALTH_LOCK.locked())
+                health=LATEST, checking=HEALTH_LOCK.locked(),
+                default_mode="hybrid" if semantic.index_path().is_file() else "lexical")
 
 
 def capture(data):
@@ -211,6 +216,27 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send_data(api_search(data))
             if route == "/api/feedback":
                 return self.send_data(monitor.feedback(data["event"],data["position"],data["value"]))
+            if route in ("/api/semantic", "/api/compare"):
+                if not HEALTH_LOCK.acquire(blocking=False):
+                    raise ValueError("正在体检或同步，请稍后再试")
+                try:
+                    if route == "/api/semantic":
+                        result = semantic.build()
+                    else:
+                        if not config.path("eval_golden.json").is_file():
+                            raise ValueError("请配置 eval_golden.json 后再对比")
+                        result = benchmark.compare()
+                except semantic.Unavailable as exc:
+                    raise ValueError(str(exc)) from exc
+                except (ImportError, FileNotFoundError) as exc:
+                    raise ValueError("请先安装模型依赖并运行 python -m lib.fetch_model") from exc
+                except ValueError:
+                    raise
+                except Exception as exc:
+                    raise ValueError("本机模型或题集暂不可用，请检查运行环境") from exc
+                finally:
+                    HEALTH_LOCK.release()
+                return self.send_data(result)
             if route == "/api/repair":
                 if not HEALTH_LOCK.acquire(blocking=False):
                     raise ValueError("索引同步或体检正在执行，请稍后再试")

@@ -12,6 +12,7 @@ run_harvest.bat
 run_dashboard.bat
 # 个人检索问题和记忆文件名
 eval_golden.json
+eval_challenge.json
 # ===== Python =====
 __pycache__/
 *.pyc

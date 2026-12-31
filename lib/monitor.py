@@ -53,15 +53,15 @@ def fetch(kind, days, limit=None):
             for i,t,raw in rows]
 
 
-def track_search(rows, channel, ms):
-    if channel not in ("web","cli"):
+def track_search(rows, channel, ms, mode="lexical", fallback=False):
+    if channel not in ("web","cli") or mode not in ("lexical","semantic","hybrid"):
         raise ValueError("检索入口无效")
     try:
         prefix = scope()
         top = [dict(key=code(prefix+r["file"]), score=round(float(r["score"]),3),
-                    fields=[f for f in r.get("fields",[]) if f in ("title","description","body","exact","related")])
+                    fields=[f for f in r.get("fields",[]) if f in ("title","description","body","exact","related","semantic")])
                for r in rows[:5]]
-        return save("search", dict(channel=channel,ms=round(ms,2),count=len(rows),top=top))
+        return save("search", dict(channel=channel,mode=mode,fallback=bool(fallback),ms=round(ms,2),count=len(rows),top=top))
     except (sqlite3.Error, OSError):
         # 观测记录不可用时仍可检索。
         return None
@@ -94,7 +94,7 @@ def trace_summary(memories):
     events = fetch("search",7)
     today = dt.date.today()
     days = {(today-dt.timedelta(days=i)).isoformat():0 for i in reversed(range(7))}
-    stats = dict(count=0,empty=0,web=0,cli=0,opened=0,useful=0,irrelevant=0)
+    stats = dict(count=0,empty=0,web=0,cli=0,fallbacks=0,opened=0,useful=0,irrelevant=0)
     prefix = scope()
     keys = {code(prefix+m["file"]):m["file"] for m in memories}
     times, latest = [], []
@@ -104,6 +104,7 @@ def trace_summary(memories):
             continue
         days[day] += 1
         stats["count"] += 1
+        stats["fallbacks"] += int(row.get("fallback",False))
         stats[row["channel"]] += 1
         stats["empty"] += int(row["count"]==0)
         times.append(row["ms"])

@@ -218,7 +218,7 @@ async function openNote(file,trace=null){
     const linked=s.memories.filter(n=>m.targets.includes(n.file)||n.targets.includes(file));
     const age=m.status==='volatile'?`<p class="hint">${m.last_verified?'核实日期 '+h(m.last_verified):'缺少核实日期'} · ${m.age==null||m.age<0?'请人工核实':m.age+' 天前'+(m.age>s.freshness.days?'，建议重新核实':'')}</p>`:'';
     show(m.title,`<div class="dialog-body"><div class="tags">${pill(types[type(m)],type(m))}${pill(states[m.status]||m.status,'gray')}<small>${h(m.file)}　${h(m.updated)}</small><button class="more" data-do="copy">${icon('copy',16)}复制正文</button></div>${age}
-      ${trace?`<div class="o-why"><small>全文第 ${trace.position+1} 名 · ${trace.row.score} 分<br>匹配 ${h(observer.fields(trace.row))}</small>
+      ${trace?`<div class="o-why"><small>${h(rankInfo(trace))}<br>匹配 ${h(observer.fields(trace.row))}</small>
         ${trace.event&&trace.position<5?observer.choices(trace.event,trace.position):''}</div>`:''}
       ${linkedProposals(file)}
       <div class="article">${markdown(note.body)}</div>
@@ -230,8 +230,21 @@ function linkedProposals(file){
   const records=s.inbox.rows.filter(p=>p.status==='applied'&&p.files.includes(file));
   return records.length?`<details><summary>来源与审批 · ${records.length} 条</summary>${records.map(p=>proposalRow(p)).join('')}</details>`:'';
 }
+const modeNames={hybrid:'混合',lexical:'全文',semantic:'语义'};
+function rankInfo(trace){
+  const r=trace.row;
+  const ranks=[];
+  if(r.lexical_rank)ranks.push('全文第 '+r.lexical_rank+' 名');
+  if(r.semantic_rank)ranks.push('语义第 '+r.semantic_rank+' 名');
+  if(r.cosine!=null)ranks.push((r.matched==='summary'?'摘要':'片段')+'相似度 '+r.cosine.toFixed(3));
+  if(r.reserved)ranks.push('保留强全文候选');
+  return [modeNames[trace.mode]+'第 '+(trace.position+1)+' 名',...ranks].join(' · ');
+}
 function openSearch(){
+  let mode=localStorage.getItem('memory.searchMode');
+  if(!Object.hasOwn(modeNames,mode))mode=s.default_mode||'lexical';
   show('搜索记忆',`<div class="dialog-body"><label class="query">${icon('search')}<input type="search" id="query" placeholder="搜索标题、文件名和正文…" maxlength="256" autocomplete="off"></label>
+    <div class="mode-tabs" role="group" aria-label="检索方式">${Object.entries(modeNames).map(([key,name])=>`<button data-mode="${key}" aria-pressed="${mode===key}">${name}</button>`).join('')}</div>
     <div id="matches"><h3>最近更新</h3>${noteList(s.memories.slice(0,5))}</div></div>`,'wide');
   const field=$('#query'); field.focus();
   let timer;
@@ -242,19 +255,29 @@ function openSearch(){
     timer=setTimeout(async()=>{
       try{
         if(!field.isConnected||!modal.open||id!==searchSeq)return;
-        const batch=q?await api('search',{q,trace:true}):{rows:[]};
+        const batch=q?await api('search',{q,trace:true,mode}):{rows:[]};
         const result=batch.rows;
         if(id!==searchSeq||!field.isConnected)return;
         const notes=q?result.map(r=>s.memories.find(m=>m.file===r.file)).filter(Boolean):s.memories.slice(0,5);
-        $('#matches').innerHTML=`<h3>${q?'本地全文检索 · '+notes.length+' 条 · '+batch.ms+' ms':'最近更新'}</h3>`+noteList(notes,new Map(result.map(r=>[r.file,r.snippet])));
+        $('#matches').innerHTML=`<h3>${q?modeNames[batch.mode]+'检索 · '+notes.length+' 条 · '+batch.ms+' ms':'最近更新'}</h3>`+noteList(notes,new Map(result.map(r=>[r.file,r.snippet])));
         if(!notes.length&&batch.has_id)$('#matches').innerHTML=empty('没有找到匹配该编号的记忆。请核对编号，或去掉编号按主题查找。');
+        if(batch.mode==='hybrid'&&result.length&&!result.some(r=>r.semantic_rank)){
+          $('#matches').insertAdjacentHTML('afterbegin','<p class="warn">只找到关键词匹配，语义相似度较低。请核对是否为同一对象。</p>');
+        }
+        if(batch.warning)$('#matches').insertAdjacentHTML('afterbegin',`<p class="warn">${h(batch.warning)}</p>`);
         if(q)$('#matches').querySelectorAll('[data-note]').forEach(button=>{
           const position=result.findIndex(r=>r.file===button.dataset.note);
-          button.onclick=e=>{e.stopPropagation();openNote(button.dataset.note,{event:batch.event,position,row:result[position]})};
+          button.onclick=e=>{e.stopPropagation();openNote(button.dataset.note,{event:batch.event,position,row:result[position],mode:batch.mode})};
         });
       }catch(e){if(field.isConnected)$('#matches').innerHTML=empty(e.message)}
     },320);
   };
+  modal.querySelectorAll('[data-mode]').forEach(button=>button.onclick=()=>{
+    mode=button.dataset.mode;
+    localStorage.setItem('memory.searchMode',mode);
+    modal.querySelectorAll('[data-mode]').forEach(b=>b.setAttribute('aria-pressed',String(b===button)));
+    field.focus();if(field.value.trim())field.oninput();
+  });
   field.onkeydown=e=>{if(e.key==='Enter'&&!e.isComposing&&$('#matches button'))$('#matches button').click()};
 }
 function capture(){

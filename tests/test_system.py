@@ -19,13 +19,27 @@ import curator
 import dashboard
 import harvest
 import recall
-from lib import index_health, monitor
+from lib import index_health, monitor, hybrid, semantic, benchmark, fetch_model
 from lib import config, logminers, vault
 from lib.check import measure
 
 
 def note(name, body):
     return f"---\nname: {name}\nmetadata:\n  type: user\n  status: active\n---\n# {name}\n{body}"
+
+
+def fake_encoder():
+    import numpy as np
+    from unittest.mock import Mock
+    engine=Mock()
+    engine.tokenizer.encode.return_value.ids=[1,2]
+    engine.slices.side_effect=lambda header,body: [(0,len(body))]
+    def vec(text):
+        v=np.zeros(semantic.DIM,dtype="<f4")
+        v[int(text=="unknownthing")]=1
+        return v
+    engine.embed.side_effect=vec
+    return engine
 
 
 class MemorySystem(unittest.TestCase):
@@ -210,6 +224,12 @@ class MemorySystem(unittest.TestCase):
                 self.assertEqual(request("capture", {})[0],403)
                 headers = {"Content-Type":"application/json", "X-Memory-Token":stats["token"]}
                 self.assertEqual(request("repair",{})[0],403)
+                for route in ("compare","semantic"):
+                    self.assertEqual(request(route,{})[0],403)
+                with patch.object(semantic,"build",return_value={"ready":True}):
+                    self.assertEqual(request("semantic",{},headers),(200,{"ready":True}))
+                self.assertEqual(request("compare",{},headers)[0],400)
+                self.assertEqual(request("search",{"q":"a","mode":"untrusted"},headers)[0],400)
                 self.assertEqual(request("feedback",{})[0],403)
                 self.assertEqual(request("observations")[0],200)
                 with patch.object(index_health,"run_repair",return_value={"ready":1}):
@@ -419,3 +439,121 @@ class MemorySystem(unittest.TestCase):
                           target_file="old.md",content_markdown="rewrite everything")]}):
             with self.assertRaises(ValueError):
                 harvest.distill(bundles,[])
+
+    def test_semantic_incremental_rebuild_and_expiry(self):
+        paths=[self.mem/f"private-{i}.md" for i in range(2)]
+        for i,file in enumerate(paths):
+            file.write_text(note(str(i),"unsent-body"),"utf-8")
+        with patch.object(semantic,"encoder",return_value=fake_encoder()) as enc:
+            self.assertEqual(semantic.build()["rebuilt"],2)
+            index_file=semantic.index_path()
+            payload=index_file.read_bytes()
+            self.assertNotIn(b"unsent-body",payload)
+            self.assertNotIn(b"private-0",payload)
+            self.assertEqual(semantic.build()["rebuilt"],0)
+            rows,mode,_=hybrid.run("unsent-body","hybrid")
+            self.assertEqual((mode,len(rows)),("hybrid",2))
+            paths[0].write_text(note("edited","newvalue"),"utf-8")
+            rows,mode,warning=hybrid.run("newvalue","hybrid")
+            self.assertEqual((mode,rows[0]["file"]),("lexical",paths[0].name))
+            self.assertIn("未同步",warning)
+            with patch.object(semantic,"encoder",side_effect=RuntimeError):
+                self.assertFalse(semantic.refresh_if_enabled())
+                self.assertEqual(index_file.read_bytes(),payload)
+            self.assertEqual(semantic.build()["rebuilt"],1)
+            paths[0].unlink()
+            self.assertEqual(semantic.build()["rebuilt"],0)
+            self.assertEqual(len(semantic.read_index()),1)
+            self.cfg["basic_memory_project"]="other"
+            self.assertFalse(semantic.index_path().is_file())
+
+    def test_rebuild_interrupted_by_new_draft(self):
+        (self.mem/"first.md").write_text(note("first","original"),"utf-8")
+        with patch.object(semantic,"encoder",return_value=fake_encoder()):
+            semantic.build()
+            before=semantic.index_path().read_bytes()
+            docs=semantic.snapshot()
+            with patch.object(semantic,"snapshot",side_effect=[docs,{}]):
+                with self.assertRaises(semantic.Unavailable):
+                    semantic.build()
+            self.assertEqual(semantic.index_path().read_bytes(),before)
+
+    def test_vector_filter_and_empty_queries(self):
+        (self.mem/"item.md").write_text(note("item","RZ-789 工单"),"utf-8")
+        (self.mem/"unrelated.md").write_text(note("other","工单"),"utf-8")
+        with patch.object(semantic,"encoder",return_value=fake_encoder()):
+            semantic.build()
+            for mode in ("hybrid","semantic"):
+                rows,used,warning=hybrid.run("RZ-789 工单",mode)
+                self.assertEqual((used,warning),(mode,None))
+                self.assertEqual([r["file"] for r in rows],["item.md"])
+                self.assertFalse(hybrid.run("RZ-7899 工单",mode)[0])
+                self.assertFalse(hybrid.run("   ",mode)[0])
+            self.assertFalse(hybrid.run("unknownthing","semantic")[0])
+            index=semantic.index_path()
+            index.write_bytes(b"invalid-json")
+            self.assertEqual(hybrid.run("工单","hybrid")[1],"lexical")
+            self.assertEqual(semantic.build()["rebuilt"],2)
+        with self.assertRaises(ValueError):
+            hybrid.run("abc","unrecognized")
+
+    def test_low_confidence_and_hybrid_ranks(self):
+        weak=dict(file="weak.md",score=1,fields=["body"],snippet="abc")
+        exact=dict(weak,fields=["exact"])
+        strong=dict(weak,score=13)
+        other=dict(file="other.md",score=.7,cosine=.7,fields=["semantic"],matched="summary",snippet="other")
+        self.assertEqual(hybrid.fuse([weak],[]),[])
+        self.assertTrue(hybrid.fuse([exact],[]))
+        self.assertEqual(hybrid.fuse([weak],[other])[0]["file"],"other.md")
+        sem=dict(other,file=strong["file"])
+        first,=hybrid.fuse([strong],[sem])
+        self.assertEqual((first["lexical_rank"],first["semantic_rank"]),(1,1))
+        self.assertEqual(strong["fields"],["body"])
+        self.assertIn("semantic",first["fields"])
+
+    def test_missing_model_falls_back_without_logging_content(self):
+        (self.mem/"example.md").write_text(note("demo","lasttext"),"utf-8")
+        with patch.object(semantic, "encoder", return_value=fake_encoder()):
+            semantic.build()
+        out=dashboard.api_search(dict(q="lasttext",trace=True,mode="hybrid"))
+        self.assertEqual(out["mode"],"lexical")
+        self.assertTrue(out["warning"])
+        self.assertEqual(monitor.trace_summary([])["fallbacks"],1)
+        self.assertNotIn(b"lasttext",(config.state_dir()/"observations.sqlite3").read_bytes())
+
+    def test_comparison_stats_and_suite_privacy(self):
+        (self.mem/"private-file.md").write_text(note("A","sensitivealpha"),"utf-8")
+        golden=[dict(q="sensitivealpha",expect="private-file.md")]
+        extra=dict(base=monitor.suite_id(golden),cases=[
+            dict(group="other",q="unknownthing",expect=None)])
+        vault.write_json(config.path("eval_golden.json"),golden)
+        vault.write_json(config.path("eval_challenge.json"),extra)
+        with patch.object(semantic,"encoder",return_value=fake_encoder()):
+            semantic.build()
+            result=benchmark.compare()
+        self.assertEqual(result["total"]["modes"]["hybrid"],dict(top1=1,top3=1,empty=1))
+        self.assertEqual(monitor.fetch("search",30),[])
+        status=dict(ready=True,signature=result["signature"])
+        self.assertTrue(benchmark.latest(status)["current"])
+        self.assertEqual(benchmark.latest(status)["rows"][0]["q"],golden[0]["q"])
+        raw=(config.state_dir()/"observations.sqlite3").read_bytes()
+        for term in (b"sensitivealpha",b"private-file.md",b"unknownthing"):
+            self.assertNotIn(term,raw)
+        golden[0]["q"]="revised"
+        vault.write_json(config.path("eval_golden.json"),golden)
+        self.assertTrue(benchmark.suite()[1])
+        self.assertNotIn("q",benchmark.latest(status)["rows"][0])
+        self.assertFalse(benchmark.latest(status)["current"])
+
+    def test_failed_download_is_not_installed(self):
+        dest=config.path("state/weights.bin")
+        dest.parent.mkdir(exist_ok=True)
+        dest.write_bytes(b"old")
+        fake=io.BytesIO(b"malformed")
+        fake.geturl=lambda:"https://example.test/weights"
+        with patch.object(fetch_model,"ASSETS",{"demo":(9,"invalid")}), \
+                patch.object(fetch_model,"model_path",return_value=dest), \
+                patch.object(fetch_model.urllib.request,"urlopen",return_value=fake):
+            with self.assertRaises(ValueError):
+                fetch_model.install("hf")
+        self.assertEqual(dest.read_bytes(),b"old")

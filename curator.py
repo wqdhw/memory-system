@@ -212,6 +212,9 @@ def main():
         with FileLock(str(cfg_mod.state_dir() / "sync.lock"), timeout=300):
             reindex_stats = memapi.reindex(sync_files=True, embeddings=True) or {}
         checked = run_repair()
+        from lib.semantic import refresh_if_enabled
+        if not refresh_if_enabled():
+            reindex_stats["warning"] = "多语言索引尚未同步，请在观测中心检查"
         reindex_stats["pending"] = len(checked.get("issues", []))
         if checked.get("error") or checked.get("warning"):
             reindex_stats["warning"] = checked.get("error") or checked["warning"]
