@@ -103,6 +103,11 @@ export function makeProjects({api,view,modal,h,icon,pill,show,notify,refresh,ope
       ]);
       if(!node.isConnected||!modal.open)return;
       if(!cards.length)return edit(null,draft);
+      const recommended=cards.filter(c=>valid(c)&&!c.pending&&
+        (selection.suggestion===c.file||['project','environment'].every(k=>draft.fill[k]===c[k]))&&
+        ['project','environment'].every(k=>!draft.candidates[k].some(r=>r.reason==='明确名称'&&r.value!==c[k])));
+      const target=recommended.length===1?recommended[0]:null;
+      if(target)cards.sort((a,b)=>Number(b===target)-Number(a===target));
       show('选择项目和环境',`<div class="dialog-body">
         <p class="hint">${h(draft.name)} · 已选择 ${draft.items.length} 条摘录。请选择实际项目和环境，已有内容将保留。</p>
         ${['project','environment'].map(key=>{
@@ -110,7 +115,7 @@ export function makeProjects({api,view,modal,h,icon,pill,show,notify,refresh,ope
           return names.length?`<p class="draft-scope">${key==='project'?'项目线索':'环境线索'}　${names.join('、')}</p>`:'';
         }).join('')}
         <div class="work-options">${cards.map((c,i)=>`<button data-dest="${i}" ${c.pending?'disabled':''}>
-          ${h(c.project)} · ${h(c.environment)} ${pill(statusText(c),valid(c)&&!c.pending?'gray':'orange')}</button>`).join('')}</div>
+          ${c===target?'推荐核对　':''}${h(c.project)} · ${h(c.environment)} ${pill(statusText(c),valid(c)&&!c.pending?'gray':'orange')}</button>`).join('')}</div>
         <button class="primary" data-create>${icon('plus',15)}新建其他项目或环境</button></div>`);
       modal.querySelector('[data-create]').onclick=()=>edit(null,draft);
       modal.querySelectorAll('[data-dest]').forEach(b=>b.onclick=()=>edit(cards[b.dataset.dest],draft));

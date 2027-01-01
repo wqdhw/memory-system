@@ -1,3 +1,5 @@
+import {organizer} from './organize.js';
+
 export function makeJournal({api,h,pill,icon,notify,show,sessions,projects}){
   function panel(title){
     show(title,'<div class="dialog-body journal-panel"><p class="hint">正在核对本机记录…</p></div>','wide');
@@ -128,7 +130,8 @@ export function makeJournal({api,h,pill,icon,notify,show,sessions,projects}){
     }catch(e){if(alive(node))node.textContent=e.message}
   }
   return bar=>{
-    const tools=[['工作时间线',()=>timeline()],['收工小结',()=>digest(false)],['工作周报',()=>digest(true)],['决策历史',decisions],['备份与恢复',()=>backups()]];
+    const more=organizer({api,h,pill,notify,show,sessions,projects,panel,alive,warning});
+    const tools=[['工作时间线',()=>timeline()],...more,['收工小结',()=>digest(false)],['工作周报',()=>digest(true)],['决策历史',decisions],['备份与恢复',()=>backups()]];
     bar.innerHTML=tools.map(([label],i)=>`<button data-tool="${i}">${h(label)}</button>`).join('');
     bar.onclick=e=>{
       const b=e.target.closest('[data-tool]');

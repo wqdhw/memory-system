@@ -66,10 +66,10 @@ export function makeSessions({api,h,pill,icon,notify,view,capture,projects,modal
           if(!d)return;
           if('turn' in d)return getPage(page+Number(d.turn));
           if('resetPicks' in d){selection.clear();return sync()}
-          if('draft' in d)return projects.fromSession({source:c.source,items:[...selection.values()]});
+          if('draft' in d)return projects.fromSession({source:c.source,suggestion:c.suggestion,items:[...selection.values()]});
           if('caseItem' in d)projects.incidents.edit({draft:{source:c.source,item:result.items[d.caseItem]}});
           if('item' in d)capture({source:c.source,item:result.items[d.item]});
-          if('projectItem' in d)projects.fromSession({source:c.source,item:result.items[d.projectItem]});
+          if('projectItem' in d)projects.fromSession({source:c.source,suggestion:c.suggestion,item:result.items[d.projectItem]});
         };
       }catch(err){if(body.isConnected&&seq===current)body.textContent=err.message}
     }
@@ -133,7 +133,7 @@ export function makeSessions({api,h,pill,icon,notify,view,capture,projects,modal
       }
       if('projectItem' in d){
         const [i,j]=d.projectItem.split(','), c=data.cards[i];
-        projects.fromSession({source:c.source,item:c.items[j]});
+        projects.fromSession({source:c.source,suggestion:c.suggestion,item:c.items[j]});
       }
       if('item' in d){
         const [i,j]=d.item.split(','), c=data.cards[i];

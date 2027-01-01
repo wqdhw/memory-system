@@ -232,6 +232,19 @@ class DailyTest(unittest.TestCase):
         self.add(environment="另一环境", decision="本机", rationale="离线")
         self.assertEqual(len(journal.decisions()["rows"]), 2)
 
+    def test_recognition_is_only_a_hint(self):
+        from lib import organize
+        self.add()
+        self.write("项目：预约服务，环境：测试区", days=1)
+        self.write("项目：其他平台，环境：测试区", days=2)
+        self.write("项目：预约服务，环境：生产区", days=3)
+        self.write("项目：预约服务，环境：测试区", days=3, minute=10)
+        d = organize.suggest()
+        self.assertEqual([r["kind"] for r in d["rows"]],["match","new","ambiguous"])
+        self.assertNotIn("file", d["rows"][-1])
+        self.assertFalse(projects._pending())
+        self.assertEqual(len(daily.board()["ready"]),1)
+
     def test_local_day_precedes_dedup_and_thread_filter(self):
         self.write("重新检查导出任务", days=1, minute=719)
         self.write("重新检查导出任务", minute=-720)
