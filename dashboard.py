@@ -21,7 +21,7 @@ from filelock import FileLock
 import apply_review as review
 import work_context
 from lib import config, vault, monitor, index_health, semantic, hybrid, benchmark, lifecycle, sessions, projects, experiments, incidents
-from lib import daily, digests, drafts, journal, ratings
+from lib import backups, daily, digests, drafts, journal, ratings
 from lib.retrieval import identifiers
 from lib.catalog import heading, load_memories, search
 
@@ -230,6 +230,8 @@ class Handler(BaseHTTPRequestHandler):
             if not 0 < size <= 160000:
                 return self.send_data(dict(error="请求大小无效"), 413)
             data = json.loads(self.rfile.read(size))
+            if route == "/api/backups":
+                return self.send_data(backups.handle(data))
             if route == "/api/daily":
                 if data.get("action") == "decisions":
                     return self.send_data(journal.decisions())
@@ -379,4 +381,10 @@ def main():
 
 
 if __name__ == "__main__":
+    import argparse
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--port", type=int, default=PORT)
+    PORT = parser.parse_args().port
+    if not 1 <= PORT <= 65535:
+        parser.error("端口范围为 1 至 65535")
     main()

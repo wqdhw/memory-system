@@ -91,8 +91,44 @@ export function makeJournal({api,h,pill,icon,notify,show,sessions,projects}){
           '<p class="empty">还没有已批准的决策。新建或更新项目档案时，展开「方案与理由」即可记录。</p>'}`;
     }catch(e){if(alive(node))node.textContent=e.message}
   }
+  async function backups(message=''){
+    const node=panel('备份与恢复');
+    try{
+      const d=await api('backups',{action:'list'});
+      if(!alive(node))return;
+      node.innerHTML=`<p class="hint">包括记忆、索引原文、审批及证据、历史版本、标记、提取游标、工作小结和本机评测题。模型及可重建索引、原始会话库和真实配置不打包。</p>
+        <p class="warn">备份为未加密的私人 ZIP 文件，请保存在受保护的位置，勿提交到 Git。</p>
+        <p class="journal-line">${h(d.folder)}</p>
+        <button class="primary" data-op="create">创建本机备份</button>
+        <div data-message role="status" class="journal-line">${h(message)}</div>
+        <p class="hint">仅恢复自己创建且可信的备份。恢复会生成独立副本，保留原库。副本默认关闭会话采集，检索索引需要重新配置。</p>
+        ${d.rows.map((r,i)=>`<article class="day-thread"><span class="journal-line">${h(r.name)} · ${Math.ceil(r.size/1024)} KB</span>
+          <div class="work-actions"><button data-op="verify" data-i="${i}">校验</button>
+          <button data-op="restore" data-i="${i}">恢复到新目录</button></div></article>`).join('')||'<p class="empty">还没有本机备份</p>'}`;
+      const msg=node.querySelector('[data-message]');
+      node.onclick=async e=>{
+        const b=e.target.closest('[data-op]');
+        if(!b)return;
+        const {op,i}=b.dataset;
+        const name=d.rows[i]?.name;
+        if(op!=='verify'&&!confirm(op==='create'?'在本机创建含私有数据的未加密 ZIP 备份？':`确认该备份来自可信的本机，恢复到新目录？\n${name}`))return;
+        node.querySelectorAll('button').forEach(x=>x.disabled=true);
+        msg.textContent='正在本机处理，请稍候…';
+        try{
+          const r=await api('backups',{action:op,name,confirmed:true});
+          if(!alive(node))return;
+          const status=`${r.notes} 份 Markdown（含索引） · ${r.proposals} 份提议 · ${r.files} 个数据文件`;
+          if(op==='create')return backups('已创建并校验　'+status);
+          msg.textContent=op==='verify'?'校验通过　'+status:
+            `已恢复独立副本　${status}\n${r.directory}\n在副本目录用当前 Python 环境运行 python dashboard.py --port 8392`;
+          msg.scrollIntoView({block:'center'});
+        }catch(err){msg.textContent=err.message}
+        finally{node.querySelectorAll('button').forEach(x=>x.disabled=false)}
+      };
+    }catch(e){if(alive(node))node.textContent=e.message}
+  }
   return bar=>{
-    const tools=[['工作时间线',()=>timeline()],['收工小结',()=>digest(false)],['工作周报',()=>digest(true)],['决策历史',decisions]];
+    const tools=[['工作时间线',()=>timeline()],['收工小结',()=>digest(false)],['工作周报',()=>digest(true)],['决策历史',decisions],['备份与恢复',()=>backups()]];
     bar.innerHTML=tools.map(([label],i)=>`<button data-tool="${i}">${h(label)}</button>`).join('');
     bar.onclick=e=>{
       const b=e.target.closest('[data-tool]');

@@ -158,6 +158,60 @@ class DailyTest(unittest.TestCase):
         self.add(version=daily.board()["ready"][0]["version"], progress="通过验收")
         self.assertEqual(daily.board()["ready"][0]["decision"], "本地")
 
+    def test_local_backup_and_rebind(self):
+        from lib import backups
+        self.cfg["basic_memory_project"] = "demo"
+        self.add()
+        c = daily.board()["ready"][0]
+        ratings.update(dict(file=c["file"], previous="", value="preferred", version=c["version"]))
+        archive = backups.create()
+        self.assertEqual(archive["proposals"], 1)
+        path = config.state_dir()/"backups"/archive["name"]
+        dest = self.root/"duplicate"
+        backups.restore(path, dest)
+        cfg = json.loads((dest/"config.json").read_text("utf8"))
+        self.assertTrue(all(not opt["enabled"] for opt in cfg["harvest"]["sources"].values()))
+        self.assertEqual((dest/"memory"/c["file"]).read_bytes(), (self.mem/c["file"]).read_bytes())
+        with patch.object(config, "path", side_effect=lambda p:dest/p), patch.object(config,"load",return_value=cfg):
+            self.assertEqual(daily.board()["ready"][0]["version"], c["version"])
+            self.assertEqual(projects.list_profiles()["cards"][0]["rating"], "preferred")
+        with self.assertRaises(ValueError):
+            backups.restore(path, dest)
+        self.assertEqual(len(daily.board()["ready"]), 1)
+
+    def test_backup_rejects_missing_confirmation_and_tampering(self):
+        from lib import backups
+        import zipfile
+        for action in ("create","restore"):
+            with self.assertRaises(ValueError):
+                backups.handle(dict(action=action))
+        self.add()
+        name = backups.create()["name"]
+        path = config.state_dir()/"backups"/name
+        with zipfile.ZipFile(path) as z:
+            self.assertNotIn("config.json", z.namelist())
+            self.assertFalse(any(p.startswith("web/") for p in z.namelist()))
+        with self.assertRaises(ValueError):
+            backups.handle(dict(action="verify",name="../"+name))
+        for i,extra in enumerate(("memory/extra.md","../outside.md","memory/CON.md",
+                                  "memory/a.md:stream","lib/new.py","memory/../web/evil.js")):
+            test = self.root/f"bad{i}.zip"
+            test.write_bytes(path.read_bytes())
+            with zipfile.ZipFile(test, "a") as z:
+                z.writestr(extra, b"unexpected")
+            with self.assertRaises(ValueError):
+                backups.restore(test, self.root/"new")
+            self.assertFalse((self.root/"new").exists())
+
+    def test_backup_validation_and_listing(self):
+        from lib import backups
+        self.add()
+        r = backups.handle(dict(action="create", confirmed=True))
+        self.assertEqual(backups.handle(dict(action="list"))["rows"][0]["name"], r["name"])
+        self.assertEqual(backups.handle(dict(action="verify",name=r["name"])),r)
+        out = backups.handle(dict(action="restore",name=r["name"],confirmed=True))
+        self.assertTrue((Path(out["directory"])/"dashboard.py").exists())
+
     def test_local_day_precedes_dedup_and_thread_filter(self):
         self.write("重新检查导出任务", days=1, minute=719)
         self.write("重新检查导出任务", minute=-720)
