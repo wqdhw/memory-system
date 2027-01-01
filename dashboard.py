@@ -231,6 +231,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send_data(dict(error="请求大小无效"), 413)
             data = json.loads(self.rfile.read(size))
             if route == "/api/daily":
+                if data.get("action") == "decisions":
+                    return self.send_data(journal.decisions())
                 if data.get("action") == "digest":
                     return self.send_data(dict(**digests.preview(data), failed=digests.failed))
                 if data.get("action") == "timeline":

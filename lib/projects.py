@@ -13,7 +13,8 @@ import apply_review as review
 from lib import config, drafts, experiments, lifecycle, ratings, sessions, vault
 
 FIELDS = {"progress": "已确认进展", "next_step": "下一步", "blockers": "待核实与阻碍",
-          "baseline": "实验基线", "settings": "实验配置", "result": "实验结果"}
+          "baseline": "实验基线", "settings": "实验配置", "result": "实验结果",
+          "decision": "采用方案", "rationale": "选择理由", "alternatives": "放弃的方案"}
 SOURCE = "dashboard/project"
 
 
@@ -44,6 +45,9 @@ def _values(data):
         values[key] = value
     if not values["progress"] or not values["next_step"]:
         raise ValueError("请填写已确认进展和下一步")
+    if (bool(values["decision"]) != bool(values["rationale"])
+            or values["alternatives"] and not values["decision"]):
+        raise ValueError("记录决策时请同时填写采用方案和选择理由")
     return values
 
 
@@ -157,6 +161,31 @@ def validate_proposal(p, path, before, body):
         raise ValueError("无效的档案提议")
 
 
+def _settings(text):
+    result = {}
+    for line in re.split(r"[\n,，;；]+", text):
+        match = re.fullmatch(r"\s*([\w.-]{1,60})\s*[:：=]\s*(.+?)\s*", line)
+        if not match:
+            continue
+        key, value = match[1].casefold(), match[2]
+        if key in result and value != result[key]:
+            raise ValueError(f"同一配置项 {key} 有多个值，请先明确最终值")
+        result[key] = value
+    return result
+
+
+def _changes(previous, values):
+    old, new = _settings(previous.get("settings", "")), _settings(values["settings"])
+    changes = []
+    for k in sorted(old):
+        if new.get(k) != old[k]:
+            changes.append(dict(field=k, before=old[k], after=new.get(k, "未保留")))
+    for k in ("decision", "rationale", "alternatives"):
+        if previous.get(k) and previous[k] != values[k]:
+            changes.append(dict(field=FIELDS[k], before=previous[k], after=values[k] or "未保留"))
+    return changes
+
+
 def propose(data):
     project, env = _label(data.get("project")), _label(data.get("environment"))
     values = _values(data)
@@ -170,12 +199,12 @@ def propose(data):
             raise ValueError("此项目环境已有待审提议，请先处理收件箱")
         now = dt.datetime.now()
         today = now.date().isoformat()
-        base = {}
+        base, previous = {}, {}
         if path.exists():
             raw = path.read_bytes()
             if data.get("version") != vault.digest(raw):
                 raise ValueError("该档案已存在或已修改，请在项目档案中重新选择")
-            _parse(path, raw)
+            previous = _parse(path, raw)["fields"]
             post = frontmatter.loads(raw.decode("utf-8-sig"))
             base[path.name] = vault.digest(raw)
             kind = "update"
@@ -184,6 +213,15 @@ def propose(data):
                 raise ValueError("原档案已移走，请刷新后重试")
             post = frontmatter.Post("", name=title, title=title, created=today, origin=SOURCE)
             kind = "new"
+        # 旧客户端未发送决策字段时，保留整组内容。
+        if previous and not any(k in data for k in ("decision", "rationale", "alternatives")):
+            for k in ("decision", "rationale", "alternatives"):
+                values[k] = previous[k]
+        changes = _changes(previous, values)
+        if changes:
+            token = vault.digest(json.dumps([base, values], sort_keys=True).encode())
+            if data.get("ack_changes") != token:
+                return dict(changes=changes, key=token, message="已暂停送审，请核对决策或配置变化")
         post.content = _body(title, values)
         post.metadata.update(work_profile=1, project=project, environment=env, type="project",
                              status="volatile", local_only=True, last_verified=today, updated=today,
@@ -199,7 +237,8 @@ def propose(data):
         pid = "project-" + secrets.token_hex(10)
         proposal = dict(id=pid, kind=kind, source=SOURCE, status="pending", created_at=now.isoformat(timespec="seconds"),
                         target_files=[str(path)], proposed_content=content, base_hashes=base,
-                        reason=f"{title} · 已核实进展和下一步。仅本地整理。", detail={"op": "PROJECT"}, **proof)
+                        reason=f"{title} · 已核实进展和下一步。仅本地整理。" +
+                               (f"已确认 {len(changes)} 项决策或配置变化。" if changes else ""), detail={"op": "PROJECT"}, **proof)
         review.prepare(proposal)
         folder = config.inbox_dir("updates" if base else "new-notes")
         vault.write_json(folder / f"{pid}.json", proposal)

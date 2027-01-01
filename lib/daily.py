@@ -62,6 +62,7 @@ def board():
             continue
         ready.append(dict(**identity, verified=c["verified"], version=c["version"], key=_signature(today, c),
                           progress=c["fields"]["progress"], blockers=c["fields"]["blockers"],
+                          decision=c["fields"]["decision"], rationale=c["fields"]["rationale"],
                           next_step=c["fields"]["next_step"], incidents=c.get("incidents", [])))
     # 有阻碍的项目放在前面，组内按核实日期从新到旧。同日保留项目名称顺序。
     ready.sort(key=lambda c: (bool(c["blockers"]), c["verified"]), reverse=True)
@@ -72,6 +73,8 @@ def board():
 def _lines(c):
     lines = [f"【{c['project']} · {c['environment']}】核实于 {c['verified']}",
              "已确认进展　" + c["progress"]]
+    if c.get("decision"):
+        lines.extend(["采用方案　" + c["decision"], "选择理由　" + c["rationale"]])
     if c["blockers"]:
         lines.append("待核实与阻碍　" + c["blockers"])
     lines.append("下一步　" + c["next_step"])

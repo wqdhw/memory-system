@@ -3,7 +3,7 @@ import {makeIncidents} from './incidents.js';
 import {makeExperiments} from './experiments.js';
 
 export function makeProjects({api,view,modal,h,icon,pill,show,notify,refresh,openNote,proposal,openFailures}){
-  const labels={progress:'已确认进展',next_step:'下一步',blockers:'待核实与阻碍',baseline:'实验基线',settings:'实验配置',result:'实验结果'};
+  const labels={progress:'已确认进展',next_step:'下一步',blockers:'待核实与阻碍',baseline:'实验基线',settings:'实验配置',result:'实验结果',decision:'采用方案',rationale:'选择理由',alternatives:'放弃的方案'};
   const states={fresh:'有效',soon:'即将到期',expired:'已过期',unknown:'需核实',future:'日期异常',archived:'已归档'};
   const statusText=c=>c.pending?'待审批':c.rating==='review'?'手动待复核':c.rating==='unavailable'?'标记不可用':states[c.validity.state];
   const valid=c=>['fresh','soon'].includes(c.validity.state)&&!['review','unavailable'].includes(c.rating);
@@ -130,11 +130,17 @@ export function makeProjects({api,view,modal,h,icon,pill,show,notify,refresh,ope
         ${area('progress','已经完成且有依据的工作',true)}
         ${area('next_step','下一步做什么，怎样确认已完成',true)}
         ${area('blockers','缺失的信息、待验证的假设或依赖')}
+        <details ${c?.fields.decision?'open':''}><summary>方案与理由（选填）</summary>
+          ${area('decision','最终选用了什么方案')}
+          ${area('rationale','依据、约束或取舍')}
+          ${area('alternatives','放弃了什么方案，原因是什么')}
+        </details>
         <details ${hasExperiment?'open':''}><summary>实验记录（选填）</summary>
           ${area('baseline','对照版本、样本和原始指标')}
           ${area('settings','版本、参数、资源规模和测试方法')}
           ${area('result','实验现象、误差和待验证的解释')}
           <div data-editor></div></details>
+        <div data-changes role="status"></div>
         <label class="work-confirm"><input type="checkbox" name="confirmed" required>我已核对项目、环境和所填内容</label>
         <p class="hint">请使用环境别名，不要填写凭据。批准后保存为本地快照，跳过周度模型整理。</p>
       </div>
@@ -147,10 +153,20 @@ export function makeProjects({api,view,modal,h,icon,pill,show,notify,refresh,ope
     }
     drafts.bind(form,draft,c);
     const metrics=experiments.editor(form.querySelector('[data-editor]'),c?.experiment);
+    const warning=form.querySelector('[data-changes]');
+    let token='';
+    form.addEventListener('input',e=>{
+      if(!warning.contains(e.target)&&e.target.name!=='confirmed'){
+        token='';
+        warning.replaceChildren();
+        form.elements.confirmed.checked=false;
+      }
+    });
     form.onsubmit=async e=>{
       e.preventDefault();
       const data=Object.fromEntries(new FormData(form));
       data.confirmed=form.elements.confirmed.checked;
+      if(token&&warning.querySelector('input')?.checked)data.ack_changes=token;
       data.experiment=metrics.read();
       if(c)data.version=c.version;
       if(draft)Object.assign(data,{session_source:draft.source,session_refs:draft.items.map(m=>m.ref)});
@@ -158,6 +174,15 @@ export function makeProjects({api,view,modal,h,icon,pill,show,notify,refresh,ope
       button.disabled=true;
       try{
         const result=await request('propose',data);
+        if(result.changes){
+          if(!form.isConnected||!modal.open)return;
+          token=result.key;
+          warning.innerHTML=`<h3>送审前核对变化</h3>
+            ${result.changes.map(r=>`<p class="journal-line"><b>${h(r.field)}</b>　${h(r.before)} → ${h(r.after)}</p>`).join('')}
+            <label class="work-confirm"><input type="checkbox" required>确认以上变更，保留新值</label>`;
+          warning.scrollIntoView({block:'center'});
+          return;
+        }
         // 复用打开的对话框。先关闭再打开可能让迟到的 close 事件取消新预览。
         notify(result.message);
         await refresh();

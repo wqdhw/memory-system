@@ -97,3 +97,20 @@ def timeline(data):
     events.sort(key=lambda r: r["time"], reverse=True)
     return dict(events=events[(page-1)*20:page*20], page=page, total=len(events), profiles=choices,
                 issues=issues, sources=len({k["source"] for k in groups.values()}))
+
+
+def decisions():
+    """历史记录保留当时采用的版本，另列当前可用的选择，避免倒推有效状态。"""
+    current = {c["file"]:c["version"] for c in daily.board()["ready"]}
+    rows, seen = [], set()
+    for event in history(dt.date.min, dt.date.today()):
+        fields = event["fields"]
+        if not fields["decision"] or event["version"] in seen:
+            continue
+        seen.add(event["version"])
+        rows.append(dict(project=event["project"], environment=event["environment"], time=event["time"],
+                         active=current.get(event["file"]) == event["version"],
+                         decision=fields["decision"], rationale=fields["rationale"],
+                         alternatives=fields["alternatives"]))
+    rows.sort(key=lambda row: not row["active"])
+    return dict(rows=rows)

@@ -22,6 +22,7 @@ export function makeDaily({api,view,h,pill,icon,show,notify,projects,sessions}){
     return `<article class="day-project box">
       <div class="work-name"><h2>${h(c.project)}</h2>${pill(c.environment,'purple')}<small>${h(c.verified)} 核实</small></div>
       <dl><dt>已确认进展</dt><dd>${h(c.progress)}</dd>
+        ${c.decision?`<dt>采用方案</dt><dd>${h(c.decision)}</dd><dt>选择理由</dt><dd>${h(c.rationale)}</dd>`:''}
         ${c.blockers?`<dt class="day-blocked">待核实与阻碍</dt><dd>${h(c.blockers)}</dd>`:''}
         <dt>下一步</dt><dd class="day-next">${h(c.next_step)}</dd></dl>
       ${projects.incidents.related(c.incidents)}
@@ -43,7 +44,7 @@ export function makeDaily({api,view,h,pill,icon,show,notify,projects,sessions}){
     </div>`).join('');
     box.innerHTML=`${ready.length?`<h2 class="day-section">项目进展 <small>有阻碍的项目排在前面</small></h2>
       ${ready.map(card).join('')}
-      <p class="hint">每次只复制一个项目环境的进展、阻碍和下一步。如有排障线索，仅附标题与核实日期。分享前请检查内容。</p>`:
+      <p class="hint">每次只复制一个项目环境的进展、决策、阻碍和下一步。如有排障线索，仅附标题与核实日期。分享前请检查内容。</p>`:
       `<section class="box day-onboard"><span class="day-symbol">${icon('project',23)}</span>
         <h2>${held.length||skipped?'当前没有可直接接续的档案':'从一条已核实的进展开始'}</h2>
         <p>${held.length||skipped?'请先核对下方档案。待审或未核实的内容不会写入今日提示。':'打开一条会话，勾选相关摘录，点「生成档案草稿」。核对项目、环境、进展和下一步，审批后即可在这里接续。'}</p>

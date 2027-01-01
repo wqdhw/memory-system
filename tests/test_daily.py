@@ -132,6 +132,32 @@ class DailyTest(unittest.TestCase):
             digests.scheduled(self.noon.replace(hour=19))
             save.assert_not_called()
 
+    def test_decision_history_and_change_ack(self):
+        from lib import journal
+        self.add(decision="离线运行", rationale="不依赖网络", alternatives="远端服务", settings="batch=8")
+        c = daily.board()["ready"][0]
+        self.assertIn("不依赖网络", daily.handoff(c["key"])["text"])
+        change = dict(**self.project, version=c["version"], settings="Batch=16",
+                      decision="本机服务", rationale="节省加载时间")
+        preview = projects.propose(change)
+        self.assertEqual(len(preview["changes"]), 4)
+        self.assertFalse(projects._pending())
+        changed = projects.propose(dict(change, settings="batch=24", ack_changes=preview["key"]))
+        self.assertNotEqual(changed["key"], preview["key"])
+        self.approve(projects.propose(dict(change, ack_changes=preview["key"])))
+        rows = journal.decisions()["rows"]
+        self.assertEqual([r["active"] for r in rows], [True, False])
+        self.assertEqual(rows[1]["alternatives"], "远端服务")
+
+    def test_ambiguous_settings_and_old_client(self):
+        with self.assertRaises(ValueError):
+            self.add(settings="port=123，PORT=456")
+        with self.assertRaises(ValueError):
+            self.add(decision="方案一")
+        self.add(decision="本地", rationale="离线")
+        self.add(version=daily.board()["ready"][0]["version"], progress="通过验收")
+        self.assertEqual(daily.board()["ready"][0]["decision"], "本地")
+
     def test_local_day_precedes_dedup_and_thread_filter(self):
         self.write("重新检查导出任务", days=1, minute=719)
         self.write("重新检查导出任务", minute=-720)

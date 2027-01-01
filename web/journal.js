@@ -77,8 +77,22 @@ export function makeJournal({api,h,pill,icon,notify,show,sessions,projects}){
       });
     }catch(e){if(alive(node))node.textContent=e.message}
   }
+  async function decisions(){
+    const node=panel('决策历史');
+    try{
+      const {rows}=await api('daily',{action:'decisions'});
+      if(!alive(node))return;
+      node.innerHTML=`<p class="hint">按批准版本列出。当前可接续的版本排在最前，历史选择需要重新核实。</p>
+        ${rows.map(r=>`<article class="day-thread"><div class="resume-meta">
+          ${pill(r.active?'当前采用':'历史记录',r.active?'teal':'gray')}<b>${h(r.project)} · ${h(r.environment)}</b>
+          <time>${h(r.time)}</time></div><strong class="journal-line">${h(r.decision)}</strong>
+          <div class="journal-line">选择理由　${h(r.rationale)}</div>
+          ${r.alternatives?`<div class="journal-line">放弃的方案　${h(r.alternatives)}</div>`:''}</article>`).join('')||
+          '<p class="empty">还没有已批准的决策。新建或更新项目档案时，展开「方案与理由」即可记录。</p>'}`;
+    }catch(e){if(alive(node))node.textContent=e.message}
+  }
   return bar=>{
-    const tools=[['工作时间线',()=>timeline()],['收工小结',()=>digest(false)],['工作周报',()=>digest(true)]];
+    const tools=[['工作时间线',()=>timeline()],['收工小结',()=>digest(false)],['工作周报',()=>digest(true)],['决策历史',decisions]];
     bar.innerHTML=tools.map(([label],i)=>`<button data-tool="${i}">${h(label)}</button>`).join('');
     bar.onclick=e=>{
       const b=e.target.closest('[data-tool]');
