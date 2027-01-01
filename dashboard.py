@@ -1,9 +1,11 @@
 """本机记忆工作台。仅回环地址，写入由 apply_review 统一处理。"""
 import datetime as dt
+import errno
 import json
 import os
 import re
 import secrets
+import socket
 import sqlite3
 import time
 import subprocess
@@ -27,6 +29,17 @@ WEB = Path(__file__).with_name("web")
 TOKEN = secrets.token_urlsafe(32)
 HEALTH_LOCK = threading.Lock()
 LATEST = None
+
+
+class DashboardServer(ThreadingHTTPServer):
+    """Windows 上默认的 SO_REUSEADDR 允许多个进程同时接收同一端口的请求。"""
+    allow_reuse_address = os.name != "nt"
+    allow_reuse_port = False
+
+    def server_bind(self):
+        if os.name == "nt":
+            self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+        super().server_bind()
 
 
 def db_counts():
@@ -343,6 +356,16 @@ class Handler(BaseHTTPRequestHandler):
         pass
 
 
-if __name__ == "__main__":
-    with ThreadingHTTPServer(("127.0.0.1", PORT), Handler) as server:
+def main():
+    try:
+        server = DashboardServer(("127.0.0.1", PORT), Handler)
+    except OSError as exc:
+        if exc.errno == errno.EADDRINUSE or getattr(exc, "winerror", None) == 10048:
+            raise SystemExit(f"本机端口 {PORT} 已被占用，请检查工作台是否已启动。") from None
+        raise
+    with server:
         server.serve_forever()
+
+
+if __name__ == "__main__":
+    main()

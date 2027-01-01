@@ -204,8 +204,22 @@ class MemorySystem(unittest.TestCase):
             "--- curator exit 0 at 2026/12/31 周四 15:54:20.57 --- ".encode("gbk"))
         self.assertEqual(dashboard.last_runs()["curator"]["at"], "2026-12-31 15:54:20")
 
+    def test_single_dashboard_listener_and_restart(self):
+        with dashboard.DashboardServer(("127.0.0.1", 0), dashboard.Handler) as first:
+            addr = first.server_address
+            with (patch.object(dashboard, "PORT", first.server_port),
+                  patch.object(dashboard.DashboardServer, "serve_forever"),
+                  self.assertRaisesRegex(SystemExit, f"{first.server_port} 已被占用")):
+                dashboard.main()
+            # 旧版的默认服务也不能占用新版正在使用的端口。
+            with self.assertRaises(OSError):
+                with dashboard.ThreadingHTTPServer(addr, dashboard.Handler):
+                    self.fail("旧版服务重复绑定了同一端口")
+        with dashboard.DashboardServer(addr, dashboard.Handler) as restarted:
+            self.assertEqual(restarted.server_address, addr)
+
     def test_http_boundary_and_review(self):
-        with dashboard.ThreadingHTTPServer(("127.0.0.1", 0), dashboard.Handler) as srv:
+        with dashboard.DashboardServer(("127.0.0.1", 0), dashboard.Handler) as srv:
             worker = threading.Thread(target=srv.serve_forever, daemon=True)
             worker.start()
             try:
