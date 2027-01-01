@@ -3,7 +3,7 @@ from lib import retrieval, semantic
 from lib.catalog import search as lexical_search
 
 MODES = ("lexical", "semantic", "hybrid")
-ALGORITHM = "MiniLM-int8+RRF-v1"
+ALGORITHM = "MiniLM-int8+RRF-v2"
 
 
 def fuse(lexical, meaning):
@@ -40,6 +40,17 @@ def fuse(lexical, meaning):
                 candidate = result.pop(pos)
                 candidate["reserved"] = True
                 result.insert(2, candidate)
+    # 两个强词面分数非常接近，或词面弱且语义首位优势明显时，在前三条内消歧。
+    if meaning and lexical:
+        winner = meaning[0]["file"]
+        margin = meaning[0]["score"] - (meaning[1]["score"] if len(meaning)>1 else .32)
+        tied = (top >= 12 and len(lexical) >= 2 and lexical[1]["score"] >= .95*top
+                and winner in {r["file"] for r in lexical[:2]})
+        if tied or (top < 5 and margin >= .09):
+            for i, row in enumerate(result[:3]):
+                if row["file"] == winner and i:
+                    result.insert(0, dict(result.pop(i), disambiguated=True))
+                    break
     return result
 
 

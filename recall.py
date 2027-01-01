@@ -115,7 +115,7 @@ def main():
     start = time.perf_counter()
     requested = args.mode or ("hybrid" if semantic.index_path().is_file() else "lexical")
     results, mode, warning = hybrid.run(args.query,requested)
-    results = ratings.order(results)[:args.k]
+    results = ratings.order(monitor.adaptive(args.query, results))[:args.k]
     if warning:
         print(warning, file=sys.stderr)
     if mode == "hybrid" and results and not any(r.get("semantic_rank") for r in results):

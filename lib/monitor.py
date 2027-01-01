@@ -8,7 +8,7 @@ import sqlite3
 import time
 from contextlib import closing, contextmanager
 
-from lib import config
+from lib import config, ratings, retrieval, vault
 
 DAY = 86400
 
@@ -53,7 +53,54 @@ def fetch(kind, days, limit=None):
             for i,t,raw in rows]
 
 
-def track_search(rows, channel, ms, mode="lexical", fallback=False):
+def _question(query):
+    text = " ".join(retrieval.normalize(query).split())
+    return vault.digest((scope()+"\n"+text).encode())
+
+
+def _version(name, eligible=False):
+    try:
+        raw = vault.note_path(name).read_bytes()
+        if not eligible or ratings._can_prefer(raw):
+            return vault.digest(raw)
+    except Exception:
+        pass
+    return None
+
+
+def adaptive(query, rows):
+    """只对同一标准化问题、原文版本和候选集合中的前五条使用显式反馈。"""
+    if len(rows)<2 or not query.strip() or not config.path("state/observations.sqlite3").is_file():
+        return rows
+    try:
+        question, prefix = _question(query), scope()
+        votes = {}
+        with connect() as db:
+            events = db.execute("""SELECT payload FROM events
+                WHERE scope=? AND kind='search' AND ts>=? AND payload LIKE ?
+                ORDER BY ts DESC""", (prefix, time.time()-30*DAY, "%"+question+"%")).fetchall()
+        for (raw,) in events:
+            event = json.loads(raw)
+            if event.get("question") != question:
+                continue
+            for candidate in event["top"]:
+                if candidate.get("feedback") and candidate.get("version"):
+                    pair = candidate["key"], candidate["version"]
+                    votes.setdefault(pair, candidate["feedback"])
+        if not votes:
+            return rows
+        head = []
+        for r in rows[:5]:
+            pair = code(prefix+r["file"]), _version(r["file"], eligible=True)
+            value = votes.get(pair)
+            head.append(dict(r, learned=value) if value else r)
+        head.sort(key=lambda r: {"useful":-1, "irrelevant":1}.get(r.get("learned"),0))
+        return head + rows[5:]
+    except (KeyError, TypeError, ValueError, AttributeError, sqlite3.Error, OSError):
+        return rows
+
+
+def track_search(rows, channel, ms, mode="lexical", fallback=False, query=""):
     if channel not in ("web","cli") or mode not in ("lexical","semantic","hybrid"):
         raise ValueError("检索入口无效")
     try:
@@ -61,7 +108,12 @@ def track_search(rows, channel, ms, mode="lexical", fallback=False):
         top = [dict(key=code(prefix+r["file"]), score=round(float(r["score"]),3),
                     fields=[f for f in r.get("fields",[]) if f in ("title","description","body","exact","related","semantic")])
                for r in rows[:5]]
-        return save("search", dict(channel=channel,mode=mode,fallback=bool(fallback),ms=round(ms,2),count=len(rows),top=top))
+        payload = dict(channel=channel,mode=mode,fallback=bool(fallback),ms=round(ms,2),count=len(rows),top=top)
+        if channel == "web" and query and top:
+            payload["question"] = _question(query)
+            for entry, row in zip(top, rows):
+                entry["version"] = _version(row["file"])
+        return save("search", payload)
     except (sqlite3.Error, OSError):
         # 观测记录不可用时仍可检索。
         return None

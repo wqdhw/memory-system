@@ -149,7 +149,7 @@ export function makeObserver({view,api,h,icon,pct,pill,show,notify,refresh,runHe
       ${t.count?`<div class="o-bars">${Object.entries(t.days).map(([day,n])=>`<div><span>${n}</span><i style="height:${Math.max(2,40*n/max)}px"></i><small>${day.slice(5)}</small></div>`).join('')}</div>
         <p class="hint">网页 ${t.web} 次 · CLI ${t.cli} 次 · 回退 ${t.fallbacks} 次 · 打开 ${t.opened} 个候选 · 最近 ${t.recent.length} 次请求</p>${rows}`:
         `<div class="o-blank">${icon('search',25)}<b>最近还没有检索记录</b><p>用工作台或 recall.py 搜索后，可在这里查看候选排名和耗时。</p><button data-obs="search" class="more">搜索记忆 ${icon('arrow',15)}</button></div>`}
-      <p class="hint o-end">只统计本机网页和 CLI 的检索请求，不含直接 MCP 调用。打开与反馈分开统计，“有用”和“不相关”只评价当次匹配，不影响其他检索。</p>
+      <p class="hint o-end">只统计本机网页和 CLI 的检索请求，不含直接 MCP 调用。打开与反馈分开统计，同一问题再次检索时，近 30 天对同版本的“有用”和“不相关”会调整前五条顺序。离线评测不使用个人反馈。</p>
     </section>`;
   }
 

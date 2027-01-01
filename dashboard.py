@@ -64,9 +64,9 @@ def api_search(data):
     query = str(data["q"]).strip()[:256]
     start = time.perf_counter()
     rows, mode, warning = hybrid.run(query, data.get("mode", "lexical"))
-    rows = ratings.order(rows)
+    rows = ratings.order(monitor.adaptive(query, rows))
     elapsed = round((time.perf_counter()-start)*1000,2)
-    event = monitor.track_search(rows, "web", elapsed, mode, bool(warning)) if query and data.get("trace") else None
+    event = monitor.track_search(rows, "web", elapsed, mode, bool(warning), query=query) if query and data.get("trace") else None
     if data.get("trace"):
         return dict(rows=rows,event=event,ms=elapsed,has_id=bool(identifiers(query)),
                     mode=mode,warning=warning)

@@ -308,6 +308,33 @@ class MemorySystem(unittest.TestCase):
             db.commit()
             self.assertIn("error",index_health.run_repair())
 
+    def test_repeat_query_feedback_is_version_bound(self):
+        for k in ("red", "blue", "green"):
+            (self.mem/f"{k}.md").write_text(note(k, "repeatword sample"), "utf8")
+        res = dashboard.api_search(dict(q="repeatword", trace=True))
+        base = res["rows"]
+        self.assertGreaterEqual(len(base), 3)
+        target = base[2]["file"]
+        monitor.feedback(res["event"], 2, "useful")
+        self.assertEqual(monitor.adaptive(" REPEATWORD ", base)[0]["file"], target)
+        self.assertEqual(monitor.adaptive("another", base), base)
+        monitor.feedback(res["event"], 2, "clear")
+        self.assertEqual(monitor.adaptive("repeatword", base), base)
+        monitor.feedback(res["event"], 0, "irrelevant")
+        self.assertEqual(monitor.adaptive("repeatword", base)[-1]["file"], base[0]["file"])
+        (self.mem / base[0]["file"]).write_text(note("other", "changed"), "utf8")
+        self.assertEqual(monitor.adaptive("repeatword", base), base)
+        self.assertNotIn(b"repeatword", (config.state_dir()/"observations.sqlite3").read_bytes())
+
+    def test_semantic_breaks_a_close_lexical_tie(self):
+        lex = [dict(file=name, fields=["title"], score=score, snippet="text")
+               for name, score in [("a",20), ("b",19.8)]]
+        sem = [dict(file=name, score=score, matched="summary", cosine=score, fields=["semantic"], snippet="")
+               for name, score in [("b",.66), ("a",.64)]]
+        self.assertEqual(hybrid.fuse(lex, sem)[0]["file"], "b")
+        lex[1]["score"] = 12
+        self.assertEqual(hybrid.fuse(lex, sem)[0]["file"], "a")
+
     def test_trace_privacy_feedback_and_expiry(self):
         (self.mem/"private-name.md").write_text(note("不可记录标题","privatephrase 正文"),"utf-8")
         self.assertIsInstance(dashboard.api_search({"q":"privatephrase"}),list)

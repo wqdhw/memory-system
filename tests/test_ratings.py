@@ -103,6 +103,12 @@ class RatingsTest(unittest.TestCase):
         original = [r["file"] for r in result["rows"]]
         self.assertEqual(len(original), 3)
         monitor.feedback(result["event"], 0, "irrelevant")
+        # 显式反馈只改变同一问题的排名，不产生记忆版本标记，撤销后恢复。
+        learned = dashboard.api_search(dict(q=q))
+        self.assertEqual(original[1:]+original[:1], [r["file"] for r in learned])
+        self.assertEqual(learned[-1]["learned"], "irrelevant")
+        self.assertFalse(any(r.get("rating") for r in learned))
+        monitor.feedback(result["event"], 0, "clear")
         self.assertEqual(original, [r["file"] for r in dashboard.api_search(dict(q=q))])
         self.change(original[0], "review")
         found = dashboard.api_search(dict(q=q))
