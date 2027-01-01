@@ -1,0 +1,180 @@
+"""用合成会话和临时审批库检查按日回看、环境隔离与接续前的二次核实。"""
+import contextlib
+import datetime as dt
+import io
+import json
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+import apply_review as review
+import recall
+from lib import config, daily, incidents, projects, ratings, sessions, vault
+
+
+class DailyTest(unittest.TestCase):
+    def setUp(self):
+        stack = contextlib.ExitStack()
+        self.addCleanup(stack.close)
+        self.root = Path(stack.enter_context(tempfile.TemporaryDirectory())).resolve()
+        self.mem = self.root / "notes"
+        self.mem.mkdir()
+        self.source = dict(path=str(self.root), enabled=True)
+        self.cfg = dict(memory_dir=str(self.mem), memory_index_file="MEMORY.md",
+                        curator=dict(volatile_stale_days=30),
+                        harvest=dict(sources=dict(codex_sessions=self.source)))
+        stack.enter_context(patch.object(config, "load", return_value=self.cfg))
+        stack.enter_context(patch.object(config, "path", side_effect=lambda p: self.root / p))
+        stack.enter_context(patch.object(review, "reindex", return_value=True))
+        self.today = dt.date.today()
+        self.noon = dt.datetime.combine(self.today, dt.time(12))
+        self.project = dict(project="预约服务", environment="测试区", progress="测试已通过",
+                            next_step="检查下一批数据", blockers="导出 HTTP 504", confirmed=True)
+
+    def write(self, text, days=0, thread="one", minute=0):
+        stamp = self.noon - dt.timedelta(days=days) + dt.timedelta(minutes=minute)
+        row = dict(type="event_msg", timestamp=int(stamp.timestamp()*1000),
+                   payload=dict(type="user_message", message=text))
+        with (self.root / f"rollout-{thread}.jsonl").open("a", encoding="utf8") as f:
+            f.write(json.dumps(row) + "\n")
+
+    def query(self, **data):
+        with patch("lib.sessions.time.time", return_value=self.noon.timestamp()+1):
+            return sessions.query(data)
+
+    @staticmethod
+    def approve(result):
+        p = review.find_proposal(result["id"])[1]
+        review.decide(p["id"], "approve", review.preview(p)["version"])
+
+    def add(self, **changes):
+        self.approve(projects.propose({**self.project, **changes}))
+
+    def test_local_day_precedes_dedup_and_thread_filter(self):
+        self.write("重新检查导出任务", days=1, minute=719)
+        self.write("重新检查导出任务", minute=-720)
+        self.write("只在今天出现的排障问题")
+        self.write("重新检查另一个项目", days=1, thread="two")
+        result = self.query(day="previous")
+        self.assertEqual(result["day"], (self.today-dt.timedelta(days=1)).isoformat())
+        self.assertEqual(result["total"], 2)
+        self.assertEqual(result["sources"][0]["count"], 2)
+        self.assertEqual([d["count"] for d in result["dates"]], [1, 2])
+        card = result["cards"][0]
+        self.assertTrue(card["items"][0]["time"].endswith("23:59"))
+        one = self.query(day=result["day"], source=card["source"], thread=card["thread"])
+        self.assertEqual([m["text"] for m in one["items"]], ["重新检查导出任务"])
+        now = self.query(day=result["today"], source=card["source"], thread=card["thread"])
+        self.assertEqual(now["total"], 2)
+        self.assertTrue(now["items"][-1]["time"].endswith("00:00"))
+        self.assertEqual(self.query()["total"], 2)
+
+    def test_previous_active_day_skips_gap_and_sensitive_only_days(self):
+        self.write("请检查导出任务", days=3)
+        self.write("密码和口令相关内容", days=1)
+        self.write("继续优化", days=2)
+        self.write("今天需要核对样本")
+        self.write("未来的无效会话", days=-1)
+        result = self.query(day="previous")
+        self.assertEqual(result["day"], (self.today-dt.timedelta(days=3)).isoformat())
+        self.assertEqual(self.query(day=result["yesterday"])["total"], 0)
+        self.assertNotIn("口令", json.dumps(result, ensure_ascii=False))
+        self.assertEqual(result["cards"][0]["items"][0]["text"], "请检查导出任务")
+
+    def test_today_fallback_dates_and_disabled_source(self):
+        self.write("今天的验证记录")
+        self.assertEqual(self.query(day="previous")["day"], self.today.isoformat())
+        self.source["enabled"] = False
+        with patch.object(sessions, "_scan", side_effect=AssertionError):
+            self.assertEqual(self.query(day="previous")["total"], 0)
+        for bad in (True, {}, "", "2026-01-99", (self.today+dt.timedelta(days=1)).isoformat(),
+                    (self.today-dt.timedelta(days=30)).isoformat()):
+            with self.assertRaises(ValueError):
+                self.query(day=bad)
+
+    def test_date_paging_never_includes_other_days(self):
+        for n in range(15):
+            self.write(f"导出验证结果第 {n} 项", days=1, thread=str(n))
+        self.write("本日的其他内容", thread="today")
+        result = self.query(day="previous", page=2)
+        self.assertEqual(result["total"], 15)
+        self.assertEqual(len(result["cards"]), 3)
+        self.assertNotIn("本日的其他内容", json.dumps(result, ensure_ascii=False))
+
+    def test_priorities_scoped_handoff_and_limited_incident_details(self):
+        self.add(environment="A", progress="其他环境的结论", blockers="")
+        self.add(settings="额外实验参数")
+        for env in ["A", "测试区"]:
+            self.approve(incidents.propose(dict(project="预约服务", environment=env, title=env+"导出异常",
+                                                symptom="HTTP 504", conditions="批量导出", solution="模拟处理步骤",
+                                                verification="总数一致", confirmed=True)))
+        data = daily.board()
+        self.assertEqual(data["blocked"], 1)
+        card, other = data["ready"]
+        self.assertEqual(card["environment"], "测试区")
+        self.assertFalse(other["incidents"])
+        output = daily.handoff(card["key"])["text"]
+        self.assertIn("测试区导出异常", output)
+        for token in ("模拟处理步骤", "A导出异常", "其他环境的结论", "额外实验参数"):
+            self.assertNotIn(token, output)
+        case = card["incidents"][0]
+        ratings.update(dict(file=case["file"], version=case["version"], value="review", previous=""))
+        with self.assertRaises(ValueError):
+            daily.handoff(card["key"])
+
+    def test_pending_and_changed_approval_block_old_handoff(self):
+        self.add()
+        card = daily.board()["ready"][0]
+        pending = projects.propose(dict(**self.project, version=card["version"], settings="新参数"))
+        data = daily.board()
+        self.assertFalse(data["ready"])
+        self.assertTrue(data["held"][0]["pending"])
+        self.assertNotIn("测试已通过", str(data))
+        with self.assertRaises(ValueError):
+            daily.handoff(card["key"])
+        self.approve(pending)
+        self.assertEqual(len(daily.board()["ready"]), 1)
+        with self.assertRaises(ValueError):
+            daily.handoff(card["key"])
+
+    def test_unapproved_external_edit_and_archive(self):
+        self.add()
+        path = self.mem / daily.board()["ready"][0]["file"]
+        raw = path.read_bytes()
+        path.write_bytes(raw.replace("测试已通过".encode(), "擅自修改".encode()))
+        data = daily.board()
+        self.assertFalse(data["ready"])
+        self.assertEqual(len(data["held"]), 1)
+        self.assertNotIn("擅自修改", str(data))
+        path.write_bytes(raw.replace(b"status: volatile", b"status: archived"))
+        self.assertFalse(daily.board()["held"])
+        self.assertFalse(daily.board()["ready"])
+
+    def test_expired_rated_and_midnight_guard(self):
+        self.add()
+        card = daily.board()["ready"][0]
+        with patch("lib.daily.dt.date", wraps=dt.date) as clock:
+            clock.today.return_value = self.today + dt.timedelta(days=1)
+            with self.assertRaises(ValueError):
+                daily.handoff(card["key"])
+            clock.today.return_value = self.today + dt.timedelta(days=31)
+            self.assertFalse(daily.board()["ready"])
+        ratings.update(dict(file=card["file"], version=card["version"], value="review", previous=""))
+        self.assertNotIn("测试已通过", str(daily.board()))
+        self.assertEqual(daily.board()["held"][0]["reason"], "手动待复核")
+
+    def test_cli_is_read_only_and_does_not_emit_raw_sessions(self):
+        self.write("只作为会话线索的测试问题", days=1)
+        before = set(self.root.rglob("*"))
+        out = io.StringIO()
+        with (patch("sys.argv", ["recall.py", "--today", "--json"]),
+              contextlib.redirect_stdout(out), patch.object(recall.monitor, "track_search") as log):
+            recall.main()
+            log.assert_not_called()
+        self.assertEqual(json.loads(out.getvalue())["activity"]["total"], 1)
+        self.assertNotIn("只作为会话线索", out.getvalue())
+        self.assertEqual(before, set(self.root.rglob("*")))
+        with (patch("sys.argv", ["recall.py", "--today", "--sessions"]),
+              contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit)):
+            recall.main()

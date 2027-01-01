@@ -18,7 +18,7 @@ from filelock import FileLock
 
 import apply_review as review
 from lib import config, vault, monitor, index_health, semantic, hybrid, benchmark, lifecycle, sessions, projects, experiments, incidents
-from lib import ratings
+from lib import daily, ratings
 from lib.retrieval import identifiers
 from lib.catalog import heading, load_memories, search
 
@@ -216,6 +216,12 @@ class Handler(BaseHTTPRequestHandler):
             if not 0 < size <= 160000:
                 return self.send_data(dict(error="请求大小无效"), 413)
             data = json.loads(self.rfile.read(size))
+            if route == "/api/daily":
+                if data.get("action") == "board":
+                    return self.send_data(daily.board())
+                if data.get("action") == "handoff":
+                    return self.send_data(daily.handoff(data.get("key")))
+                raise ValueError("未知接续操作")
             if route == "/api/incidents":
                 action = data.get("action")
                 if action == "list":
@@ -285,7 +291,8 @@ class Handler(BaseHTTPRequestHandler):
                 finally:
                     HEALTH_LOCK.release()
         else:
-            files = {"/incidents.js": ("incidents.js", "text/javascript"),
+            files = {"/daily.js": ("daily.js", "text/javascript"),
+                     "/incidents.js": ("incidents.js", "text/javascript"),
                      "/experiments.js": ("experiments.js", "text/javascript"),
                      "/projects.js": ("projects.js", "text/javascript"),
                      "/sessions.js": ("sessions.js", "text/javascript"),

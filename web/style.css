@@ -376,3 +376,64 @@ textarea{resize:vertical}
 .note-rating [data-rating=review][aria-pressed=true],.rating-tag.caution{color:var(--red);background:color-mix(in srgb,var(--red) 10%,var(--panel))}
 .rating-tag{display:inline-block;font-size:12px;margin-right:6px;border-radius:5px;padding:1px 5px;background:var(--wash);color:var(--accent);vertical-align:1px}
 .case-related button.more{margin:4px 0 8px;font-size:13px}
+
+/* 今日接续 */
+.day-banner,.day-head,.day-head>div,.day-symbol,.day-caption,.day-link,.day-section,.day-held,.day-thread small{display:flex;align-items:center}
+.day-banner,.day-head{gap:16px;padding:16px 21px;margin-bottom:18px;flex-wrap:wrap;background:linear-gradient(104deg,var(--wash),var(--panel) 66%)}
+.day-symbol{width:40px;height:40px;flex:none;border-radius:12px;justify-content:center;color:var(--accent);background:var(--panel);border:1px solid color-mix(in srgb,var(--accent) 15%,var(--line))}
+.day-banner:hover{border-color:var(--accent);color:var(--ink)}
+.day-caption,.day-head>div{gap:14px}
+.day-caption b{font-size:16px}
+.day-banner small,.day-intro,.day-head small{color:var(--gray);font-size:13px}
+.day-intro{border-left:1px solid var(--line);padding-left:18px}
+.day-link{margin-left:auto;gap:7px;color:var(--accent);font-weight:600}
+.day-head,.day-section,.day-held{justify-content:space-between}
+.day-head h2{margin-bottom:3px}
+.day-grid{display:grid;grid-template-columns:minmax(0,1.28fr) minmax(355px,1fr);align-items:start;gap:20px}
+.day-grid>*{min-width:0}
+.day-start [data-board]{order:1}
+.day-section{gap:8px;margin:0 2px 12px}
+.day-section small{font-weight:400}
+.day-onboard,.day-project,.day-hold{padding:21px 23px;margin-bottom:16px}
+.day-onboard .day-symbol{background:var(--wash);border:0;margin-bottom:15px}
+.day-onboard p{color:var(--gray);margin:10px 0 18px;line-height:1.8}
+.day-project .work-name small{margin-left:auto}
+.day-project dl{line-height:1.75;margin:16px 0}
+.day-project dt{color:var(--gray);font-size:12.5px;margin:13px 0 3px}
+.day-project dd{margin:0;white-space:pre-wrap;overflow-wrap:anywhere}
+.day-project .day-next{font-weight:600}
+.day-project .day-blocked{color:var(--red)}
+.day-project .work-actions{border-top:1px solid var(--line);padding-top:14px;margin-top:17px}
+.day-activity{scroll-margin-top:85px;padding:0 20px 18px}
+.day-activity .section-head,.day-hold .section-head{padding:0;justify-content:space-between;flex-wrap:wrap}
+.day-hold .section-head{min-height:30px;margin-bottom:7px}
+.day-description{margin:-5px 0 13px}
+.day-activity select{font-size:13px;max-width:100%}
+.day-thread,.day-held{width:100%;border-top:1px solid var(--line);padding:15px 0;gap:10px}
+.day-thread{display:block;text-align:left;line-height:1.6;border-radius:0}
+.day-thread small{margin-left:auto;gap:2px}
+.day-thread:hover .day-snippet,.day-thread:hover small{color:var(--accent)}
+.day-snippet{display:-webkit-box;overflow:hidden;overflow-wrap:anywhere;-webkit-line-clamp:2;-webkit-box-orient:vertical;margin-top:7px}
+.day-held div{min-width:0;overflow-wrap:anywhere}
+.day-held small{display:block;margin-top:3px}
+.day-held:last-child{padding-bottom:0}
+.day-held .more{flex:none}
+.day-all{margin-top:6px}
+@media(max-width:870px){
+ .day-grid{grid-template-columns:1fr;gap:14px}
+ .day-intro{display:none}
+ .day-start [data-board]{order:0}
+ .day-onboard{margin-bottom:0}
+ .day-onboard .day-symbol{display:none}
+}
+@media(max-width:570px){
+ .day-banner,.day-head{padding:13px 14px;gap:10px}
+ .day-caption{flex-direction:column;align-items:start;gap:1px}
+ .day-banner small,.day-head small,.day-link{font-size:12px}
+ .day-head>div{gap:9px}
+ .day-project,.day-onboard,.day-hold{padding:16px}
+ .day-activity{padding:0 15px 16px}
+ .day-activity .section-head{padding:12px 0}
+ .work-tabs{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));width:100%}
+ .work-tabs a{padding:0;justify-content:center;font-size:12px}
+}

@@ -4,6 +4,7 @@ import {makeExperiments} from './experiments.js';
 export function makeProjects({api,view,modal,h,icon,pill,show,notify,refresh,openNote,proposal,openFailures}){
   const labels={progress:'已确认进展',next_step:'下一步',blockers:'待核实与阻碍',baseline:'实验基线',settings:'实验配置',result:'实验结果'};
   const states={fresh:'有效',soon:'即将到期',expired:'已过期',unknown:'需核实',future:'日期异常',archived:'已归档'};
+  const statusText=c=>c.pending?'待审批':c.rating==='review'?'手动待复核':c.rating==='unavailable'?'标记不可用':states[c.validity.state];
   const valid=c=>['fresh','soon'].includes(c.validity.state)&&!['review','unavailable'].includes(c.rating);
   const request=(action,data={})=>api('projects',{...data,action});
   const experiments=makeExperiments({request,modal,h,icon,pill,show,notify});
@@ -11,13 +12,14 @@ export function makeProjects({api,view,modal,h,icon,pill,show,notify,refresh,ope
   function tabs(active){
     return `<div class="work-head">
       <nav class="work-tabs" aria-label="工作接续">
+        <a href="#today" ${active==='today'?'aria-current="page"':''}>${icon('calendar',16)}今日接续</a>
         <a href="#sessions" ${active?'':'aria-current="page"'}>${icon('sessions',16)}近期会话</a>
         <a href="#projects" ${active===true?'aria-current="page"':''}>${icon('project',16)}项目档案</a>
         <a href="#incidents" ${active==='incidents'?'aria-current="page"':''}>${icon('health',16)}故障经验</a>
       </nav>
       ${active==='incidents'?`<div class="exp-buttons">
         <button class="exp-preview" data-failures>${icon('sessions',16)}从排障会话整理</button>
-        <button class="primary" data-record>${icon('plus',16)}记录故障</button></div>`:active?`<div class="exp-buttons">
+        <button class="primary" data-record>${icon('plus',16)}记录故障</button></div>`:active===true?`<div class="exp-buttons">
         <button class="exp-preview" data-trial>${icon('observe',16)}指标试算</button>
         <button class="primary" data-create>${icon('plus',16)}新建档案</button></div>`:''}</div>`;
   }
@@ -28,9 +30,8 @@ export function makeProjects({api,view,modal,h,icon,pill,show,notify,refresh,ope
     return `<article class="box work-card">
       <div class="work-name"><h2>${h(c.project)}</h2>${pill(c.environment,'purple')}</div>
       <div class="resume-meta">
-        ${pill(states[state],state==='fresh'?'teal':'orange')}
+        ${pill(statusText(c),valid(c)&&!c.pending&&state==='fresh'?'teal':'orange')}
         <span>核实于 ${h(c.verified||'未知')}${valid(c)?' · 有效至 '+h(c.validity.until):''}</span>
-        ${c.rating==='review'?pill('手动待复核','orange'):c.rating==='unavailable'?pill('标记不可用','orange'):''}
         ${c.pending?'<a class="more" href="#inbox">待审变更</a>':''}
       </div>
       ${valid(c)?`<dl>${lines}</dl>`:`<details><summary>仅供核对 · 查看历史进展</summary><dl>${lines}</dl></details>`}
@@ -100,7 +101,7 @@ export function makeProjects({api,view,modal,h,icon,pill,show,notify,refresh,ope
       show('选择项目和环境',`<div class="dialog-body">
         <p class="hint">选择要更新的档案。待审变更请先在收件箱处理。</p>
         <div class="work-options">${cards.map((c,i)=>`<button data-dest="${i}" ${c.pending?'disabled':''}>
-          ${h(c.project)} · ${h(c.environment)} ${pill(c.pending?'待审批':states[c.validity.state],'gray')}</button>`).join('')}</div>
+          ${h(c.project)} · ${h(c.environment)} ${pill(statusText(c),valid(c)&&!c.pending?'gray':'orange')}</button>`).join('')}</div>
         <button class="primary" data-create>${icon('plus',15)}新建其他项目或环境</button></div>`);
       modal.querySelector('[data-create]').onclick=()=>edit(null,draft);
       modal.querySelectorAll('[data-dest]').forEach(b=>b.onclick=()=>edit(cards[b.dataset.dest],draft));
@@ -117,7 +118,7 @@ export function makeProjects({api,view,modal,h,icon,pill,show,notify,refresh,ope
         ${draft?`<div class="resume-proof"><strong>会话摘录 · ${h(draft.item.time)}</strong>
           <p>${h(draft.item.text)}</p><small>仅在提议中保留此摘录。请核实实际进展后填写。</small></div>`:''}
         <div class="work-pair">${label('project','项目名称','例如 预约服务')}${label('environment','环境名称','例如 测试环境')}</div>
-        ${c?`<p class="hint">当前档案${states[c.validity.state]}。提交更新将重新核实所有字段，请检查仍然有效的内容。</p>`:''}
+        ${c?`<p class="hint">当前档案状态为「${statusText(c)}」。提交更新将重新核实所有字段，请检查仍然有效的内容。</p>`:''}
         ${area('progress','已经完成且有依据的工作',true)}
         ${area('next_step','下一步做什么，怎样确认已完成',true)}
         ${area('blockers','缺失的信息、待验证的假设或依赖')}
@@ -151,5 +152,15 @@ export function makeProjects({api,view,modal,h,icon,pill,show,notify,refresh,ope
       }catch(err){notify(err.message)}finally{button.disabled=false}
     };
   }
-  return {tabs,load,fromSession,incidents};
+  async function updateDaily(selected){
+    const node=view.firstElementChild;
+    try{
+      const result=await request('list');
+      if(!node?.isConnected||modal.open)return;
+      const card=result.cards.find(c=>c.file===selected.file);
+      if(!card||card.version!==selected.version||card.pending||!valid(card))return notify('档案状态已变化，请刷新后重试');
+      edit(card);
+    }catch(e){notify(e.message)}
+  }
+  return {tabs,load,fromSession,incidents,create:()=>edit(null),updateDaily};
 }

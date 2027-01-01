@@ -15,14 +15,14 @@ export function makeSessions({api,h,pill,icon,notify,view,capture,projects,modal
       </div>
     </div>`;
   }
-  function timeline(c){
+  function timeline(c,scope=filters){
     let current=0;
     show('会话匹配记录','<div class="dialog-body work-history">正在读取本地摘录…</div>','wide');
     const body=modal.querySelector('.work-history');
     async function getPage(page){
       const seq=++current;
       try{
-        const result=await api('sessions',{...filters,source:c.source,thread:c.thread,page});
+        const result=await api('sessions',{...scope,source:c.source,thread:c.thread,page});
         if(seq!==current||!body.isConnected||!modal.open)return;
         const pages=Math.ceil(result.total/result.page_size);
         if(page>pages)return getPage(pages);
@@ -138,5 +138,5 @@ export function makeSessions({api,h,pill,icon,notify,view,capture,projects,modal
     filters={q:'',source:'',topic:'故障排查',page:1};
     location.hash='#sessions';
   }
-  return {load,openFailures};
+  return {load,openFailures,timeline};
 }

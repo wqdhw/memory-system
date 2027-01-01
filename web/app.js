@@ -1,3 +1,4 @@
+import {makeDaily} from './daily.js';
 import {makeProjects} from './projects.js';
 import {makeSessions} from './sessions.js';
 import {makeLifecycle} from './lifecycle.js';
@@ -5,6 +6,7 @@ import {makeObserver} from './observe.js';
 import { mountGraph } from './graph.js';
 
 const paths = {
+  calendar:'M5 5h14a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2zM8 3v4M16 3v4M3 10h18M8 15l3 3 5-5',
   sessions:'M3 4h18v13H9l-6 4zM7 9h10M7 13h6',
   observe:'M3 18V7M8 18v-6M13 18V4M18 18V9M3 21h18',
   home:'M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z',
@@ -49,7 +51,7 @@ const modal=$('#modal');
 const view=$('#view');
 let s, graphMode='graph', filter='all', status='all', order='time', inboxFilter='pending', graphCleanup;
 let busy=false, running=false, toastTimer, searchSeq=0, detailSeq=0, currentPlan, currentNote;
-function page(){if(['#projects','#incidents'].includes(location.hash))return 'sessions';return Object.hasOwn(pages,location.hash.slice(1))?location.hash.slice(1):'home'}
+function page(){if(['#today','#projects','#incidents'].includes(location.hash))return 'sessions';return Object.hasOwn(pages,location.hash.slice(1))?location.hash.slice(1):'home'}
 function notify(text){
   clearTimeout(toastTimer); (modal.open?modal:document.body).appendChild($('#toast')); $('#toast').textContent=text; $('#toast').hidden=false;
   toastTimer=setTimeout(()=>$('#toast').hidden=true,4200);
@@ -92,10 +94,11 @@ function render(){
   graphCleanup?.();graphCleanup=null;
   const p=page();
   $('#nav').innerHTML=Object.entries(pages).map(([k,v])=>`<a href="#${k}" ${p===k?'aria-current="page"':''}>${icon(k,17)}${v}${k==='inbox'&&s.inbox.pending_n?`<b>${s.inbox.pending_n}</b>`:''}</a>`).join('');
-  $('#title').textContent=p==='home'?'记忆总览':pages[p];
+  $('#title').textContent=location.hash==='#today'?'今日接续':p==='home'?'记忆总览':pages[p];
   $('#updated').textContent=`更新于 ${s.now.slice(11)}`;
   if(p==='home')home();
   else if(p==='sessions'){
+    if(location.hash==='#today')return daily.load(s);
     if(location.hash==='#incidents')return projects.incidents.load();
     return location.hash==='#projects'?projects.load():sessions.load();
   }
@@ -113,12 +116,13 @@ const more=(target,text='查看全部')=>`<a class="more" href="#${target}">${te
 const projects=makeProjects({api,view,modal,h,icon,pill,show,notify,refresh,openNote,proposal,
   openFailures:()=>sessions.openFailures()});
 const sessions=makeSessions({api,h,pill,icon,notify,view,capture,projects,modal,show});
+const daily=makeDaily({api,view,h,pill,icon,show,notify,projects,sessions});
 const life=makeLifecycle({api,h,pill,icon,show,notify,refresh,proposal,current:()=>s});
 function home(){
   const f=s.freshness, ib=s.inbox, db=s.db;
   const categories=Object.keys(types).filter(k=>s.memories.some(m=>type(m)===k));
   const edges=new Set(s.memories.flatMap(m=>m.targets.map(t=>JSON.stringify([t,m.file].sort()))));
-  view.innerHTML=`<section class="metrics">
+  view.innerHTML=`${daily.banner(s)}<section class="metrics">
     ${metric('记忆总数',s.total,`长期 ${s.statuses.active}　快照 ${f.volatile}　归档 ${s.statuses.archived}`,'layers','teal','allnotes')}
     ${metric('快照新鲜度',pct(f.ratio),f.volatile?`${f.due} 条需复核　${f.soon} 条即将到期`:'暂无快照','clock',f.due?'orange':'blue','snapshots')}
     ${metric('索引同步',db.error?'—':`${db.ready} / ${db.total}`,db.error|| (db.issues.length?`${db.issues.length} 项待同步 · 点击检查`:`全文 ${db.fts} 块　向量 ${db.vectors} 块`),'db',db.error||db.issues.length?'orange':'purple','index')}

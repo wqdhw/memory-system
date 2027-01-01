@@ -24,7 +24,24 @@ def main():
     parser.add_argument("--experiments", nargs="?", const="", metavar="VERSION",
                         help="比较项目实验，默认按手填基线，可指定历史版本标识")
     parser.add_argument("--issue", help="限定项目和环境，按故障现象查找有效经验")
+    parser.add_argument("--today", action="store_true", help="查看有效项目的接续计划与上次会话数量")
     args = parser.parse_args()
+    if args.today:
+        if (args.project is not None or args.environment is not None or args.sessions or args.query
+                or args.experiments is not None or args.source or args.mode or args.issue is not None):
+            parser.error("--today 不能与其他查询混用")
+        from lib import daily
+        try:
+            result = daily.overview()
+        except (OSError, ValueError) as exc:
+            parser.error(str(exc) if isinstance(exc, ValueError) else "今日接续暂不可用")
+        if args.json:
+            if hasattr(sys.stdout, "reconfigure"):
+                sys.stdout.reconfigure(encoding="utf-8")
+            print(json.dumps(result, ensure_ascii=False))
+        else:
+            print(result["text"])
+        return
     if args.issue is not None:
         if (not args.project or not args.environment or args.sessions or args.query
                 or args.experiments is not None or args.source or args.mode):

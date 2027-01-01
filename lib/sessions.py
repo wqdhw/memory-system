@@ -56,8 +56,9 @@ def _scan(source, path, since, issues):
     return reader(since, live_path=path)
 
 
-def _entries(source, opt, issues):
-    now = int(time.time()*1000)
+def _entries(source, opt, issues, now=None):
+    if now is None:
+        now = int(time.time()*1000)
     since = now - DAYS*86400000
     for row in _scan(source, Path(opt["path"]), since, issues):
         ts = row["ts"]
@@ -84,8 +85,16 @@ def query(data):
     if thread is not None and (not source or not isinstance(thread, str)
                                or not re.fullmatch("[0-9a-f]{64}", thread)):
         raise ValueError("请重新选择会话")
+    day = data.get("day")
+    now = int(time.time()*1000)
+    today = dt.datetime.fromtimestamp(now / 1000).date()
+    oldest = (today - dt.timedelta(days=DAYS-1)).isoformat()
+    if day is not None and day != "previous":
+        if (not isinstance(day, str) or not re.fullmatch(r"\d{4}-\d{2}-\d{2}", day)
+                or not oldest <= day <= today.isoformat() or vault.parse_date(day) is None):
+            raise ValueError("请选择近 30 天内的本机日期")
     terms = retrieval.normalize(q).split()
-    cfg = config.load(refresh=True)["harvest"]["sources"]
+    cfg = config.load(refresh=True).get("harvest", {}).get("sources", {})
     info, groups = [], {}
     for key, name in SOURCES.items():
         opt = cfg.get(key, {})
@@ -97,23 +106,42 @@ def query(data):
             continue
         issues = set()
         try:
-            for sid, item in _entries(key, opt, issues):
+            for sid, item in _entries(key, opt, issues, now):
                 if topic and topic not in item["topics"]:
                     continue
                 if terms:
                     normalized = retrieval.normalize(item["text"])
                     if not all(t in normalized for t in terms):
                         continue
-                items = groups.setdefault((key, sid), {})
+                # 先按本机自然日分组，避免同一句话今天重复出现时覆盖昨天的记录。
+                date = item["time"][:10] if day else None
+                if day and date < oldest:
+                    continue
+                items = groups.setdefault((key, sid, date), {})
                 old = items.get(item["text"])
                 if not old or item["ts"] > old["ts"]:
                     items[item["text"]] = item
         except (OSError, sqlite3.Error, KeyError, TypeError, ValueError):
             issues.add("来源不可用，请检查路径或权限")
         state["issue"] = "，".join(sorted(issues))
-        state["count"] = sum(k == key for k, _ in groups)
+    calendar = {}
+    if day:
+        current = today.isoformat()
+        yesterday = (today - dt.timedelta(days=1)).isoformat()
+        dates = {current: 0, yesterday: 0}
+        for _, _, date in groups:
+            dates[date] = dates.get(date, 0) + 1
+        if day == "previous":
+            day = max((d for d, count in dates.items() if d < current and count), default=current)
+        dates.setdefault(day, 0)
+        calendar = dict(day=day, today=current, yesterday=yesterday,
+                        dates=[dict(date=d, count=dates[d]) for d in sorted(dates, reverse=True)])
+    for state in info:
+        state["count"] = sum(k == state["id"] and d == day for k, _, d in groups)
     cards = []
-    for (key, sid), items in groups.items():
+    for (key, sid, date), items in groups.items():
+        if date != day:
+            continue
         entries = sorted(items.values(), key=lambda x: x["ts"], reverse=True)
         tag = vault.digest(json.dumps([key, sid], ensure_ascii=False).encode())
         if thread is not None:
@@ -129,7 +157,7 @@ def query(data):
     cards.sort(key=lambda card: card["items"][0]["ts"], reverse=True)
     offset = (page-1)*PAGE
     return dict(sources=info, topics=list(TOPICS), days=DAYS, total=len(cards),
-                page=page, page_size=PAGE, cards=cards[offset:offset + PAGE])
+                page=page, page_size=PAGE, cards=cards[offset:offset + PAGE], **calendar)
 
 
 def resolve(source, ref):
