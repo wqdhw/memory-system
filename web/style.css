@@ -206,3 +206,26 @@ textarea{resize:vertical}
   .filters{gap:3px}.filters button{font-size:12px;padding:6px 7px}
 }
 @media(max-width:390px){.section-head .meta{display:none}.tile{width:25px;height:25px}.metric{padding:10px}.metric small{font-size:10px}}
+/* 快照复核与版本对比 */
+.life-summary{padding:20px 22px;margin-bottom:18px}
+.life-top,.life-filters,.life-item>div,.life-date,.life-pending,.life-verify,.life-versions button,.life-versions button span{display:flex;align-items:center;gap:10px}
+.life-top,.life-verify,.life-item>div,.life-versions button{justify-content:space-between}
+.life-top,.life-filters,.life-date,.life-pending,.life-verify{flex-wrap:wrap}
+.life-top h2{margin-bottom:5px}
+.life-filters{gap:6px}
+.life-filters button,.life-pending button{border-radius:8px;padding:8px 11px;font-size:13px;gap:6px;background:var(--lite);color:var(--gray)}
+.life-filters button[aria-pressed=true],.life-filters button:hover,.life-pending button{color:var(--accent);background:color-mix(in srgb,var(--accent) 10%,var(--panel))}
+.life-cards{margin-top:16px;display:grid;grid-template-columns:repeat(auto-fit,minmax(min(260px,100%),1fr));gap:14px}
+.life-item{display:block;min-width:0;border:1px solid var(--line);border-radius:12px;padding:14px 16px;text-align:left}
+.life-item:hover{border-color:var(--accent);color:inherit}
+.life-item b{white-space:nowrap;text-overflow:ellipsis;overflow:hidden;font-size:14px;font-weight:550}
+.life-item .pill{flex:none}
+.life-item .life-meter{background:var(--lite);border-radius:5px;margin:12px 0 8px;overflow:hidden}
+.life-meter i{display:block;height:5px;background:var(--c);border-radius:5px}
+.life-date,.life-verify,.life-pending{border-radius:10px;background:var(--lite);padding:12px 14px;margin:14px 0;font-size:13px}
+.life-pending{border:1px solid var(--line);background:var(--panel)}
+.life-versions button{padding:10px 0;border-top:1px solid var(--line);width:100%;font-size:13px}
+.life-versions button span:last-child{color:var(--accent);gap:4px}
+.life-versions>small{display:block;margin:8px 0}
+.life-verify button{font-size:13px}
+@media(max-width:760px){.life-summary{padding:15px}.life-filters button{padding:7px 8px;font-size:12px}.life-cards{gap:9px}.life-item{padding:12px}}

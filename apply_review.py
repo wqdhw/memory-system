@@ -80,7 +80,7 @@ def prepare(p):
         if not isinstance(body, str) or not body.strip():
             raise ValueError("提议内容为空")
         try:
-            post = frontmatter.loads(body)
+            post = frontmatter.loads(body.removeprefix("\ufeff"))
         except Exception as e:
             raise ValueError("提议的 Markdown 元数据格式有误") from e
         if not post.content.strip() or not post.metadata:
@@ -89,6 +89,9 @@ def prepare(p):
         if before[path] is not None and path.name in p.get("base_hashes",{}):
             if vault.digest(before[path]) != p["base_hashes"][path.name]:
                 raise ValueError("起草后原文已变化，无法覆盖。请驳回并重新起草。")
+        if p.get("source") in ("dashboard/verify", "dashboard/restore"):
+            from lib.lifecycle import validate_proposal
+            validate_proposal(p, path, before[path], body)
         changes[path] = body
         index = index_text(index, path, post)
     changes[idx] = index

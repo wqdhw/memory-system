@@ -17,9 +17,9 @@ import frontmatter
 from filelock import FileLock
 
 import apply_review as review
-from lib import config, vault, monitor, index_health, semantic, hybrid, benchmark
+from lib import config, vault, monitor, index_health, semantic, hybrid, benchmark, lifecycle
 from lib.retrieval import identifiers
-from lib.catalog import heading, load_memories, note_data, search
+from lib.catalog import heading, load_memories, search
 
 PORT = 8390
 WEB = Path(__file__).with_name("web")
@@ -107,11 +107,13 @@ def api_stats():
     statuses = dict(active=0, volatile=0, archived=0, other=0)
     for m in memories:
         statuses[m["status"] if m["status"] in statuses else "other"] += 1
+    inbox = inbox_summary()
+    attention = lifecycle.annotate(memories, inbox["rows"], days, dt.date.today())
     volatile = statuses["volatile"]
     fresh = sum(m["status"] == "volatile" and m["age"] is not None and 0 <= m["age"] <= days for m in memories)
     return dict(now=f"{dt.datetime.now():%Y-%m-%d %H:%M:%S}", total=len(memories), skipped=skipped,
-                statuses=statuses, memories=memories, db=db_counts(), inbox=inbox_summary(),
-                freshness=dict(fresh=fresh, volatile=volatile, days=days, ratio=round(fresh*100/volatile) if volatile else None),
+                statuses=statuses, memories=memories, db=db_counts(), inbox=inbox,
+                freshness=dict(**attention, fresh=fresh, volatile=volatile, days=days, ratio=round(fresh*100/volatile) if volatile else None),
                 runs=last_runs(), reports=last_reports(), project=cfg["basic_memory_project"], token=TOKEN,
                 health=LATEST, checking=HEALTH_LOCK.locked(),
                 default_mode="hybrid" if semantic.index_path().is_file() else "lexical")
@@ -208,6 +210,8 @@ class Handler(BaseHTTPRequestHandler):
             if not 0 < size <= 160000:
                 return self.send_data(dict(error="请求大小无效"), 413)
             data = json.loads(self.rfile.read(size))
+            if route == "/api/lifecycle":
+                return self.send_data(lifecycle.propose(data))
             if route == "/api/capture":
                 return self.send_data(capture(data))
             if route == "/api/decide":
@@ -245,7 +249,7 @@ class Handler(BaseHTTPRequestHandler):
                 finally:
                     HEALTH_LOCK.release()
         else:
-            files = {"/": ("index.html", "text/html"), "/style.css": ("style.css", "text/css"),
+            files = {"/lifecycle.js": ("lifecycle.js", "text/javascript"), "/": ("index.html", "text/html"), "/style.css": ("style.css", "text/css"),
                      "/app.js": ("app.js", "text/javascript"), "/graph.js": ("graph.js", "text/javascript"),
                      "/observe.js": ("observe.js", "text/javascript"), "/observe.css": ("observe.css", "text/css")}
             if route in files:
@@ -261,7 +265,9 @@ class Handler(BaseHTTPRequestHandler):
                 name = params["file"][0]
                 if name != Path(name).name:
                     raise ValueError("文件名无效")
-                return self.send_data(dict(body=note_data(vault.note_path(name))[1]))
+                return self.send_data(lifecycle.note(name))
+            if route == "/api/version":
+                return self.send_data(lifecycle.compare(params["file"][0], params["key"][0]))
             if route == "/api/proposal":
                 _, p = review.find_proposal(params["id"][0])
                 return self.send_data(dict(**review.preview(p), evidence=p.get("evidence") or [],

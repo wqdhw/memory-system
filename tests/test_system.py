@@ -1,5 +1,6 @@
 """全部写操作使用临时目录，外部模型、索引刷新均使用测试替身。"""
 import contextlib
+import datetime as dt
 import io
 import json
 import tempfile
@@ -20,7 +21,7 @@ import dashboard
 import harvest
 import recall
 from lib import index_health, monitor, hybrid, semantic, benchmark, fetch_model
-from lib import config, logminers, vault
+from lib import config, logminers, vault, lifecycle
 from lib.check import measure
 
 
@@ -224,7 +225,7 @@ class MemorySystem(unittest.TestCase):
                 self.assertEqual(request("capture", {})[0],403)
                 headers = {"Content-Type":"application/json", "X-Memory-Token":stats["token"]}
                 self.assertEqual(request("repair",{})[0],403)
-                for route in ("compare","semantic"):
+                for route in ("compare","semantic","lifecycle"):
                     self.assertEqual(request(route,{})[0],403)
                 with patch.object(semantic,"build",return_value={"ready":True}):
                     self.assertEqual(request("semantic",{},headers),(200,{"ready":True}))
@@ -239,6 +240,13 @@ class MemorySystem(unittest.TestCase):
                 res, _ = request("decide", dict(id=record["id"], action="approve", version=plan["version"]), headers)
                 self.assertEqual(res,200)
                 self.assertEqual(request("stats")[1]["total"],1)
+                self.assertEqual(request("version?file=..%2Fsecret.md&key=bad")[0],400)
+                (self.mem/"sample.md").write_bytes(note("sample","test").replace("active","volatile").encode())
+                _,view=request("note?file=sample.md")
+                payload=dict(file="sample.md",version=view["version"],action="verify")
+                self.assertEqual(request("lifecycle",payload,headers)[0],200)
+                self.assertEqual(request("lifecycle",payload,headers)[0],400)
+                self.assertEqual(request("note?file=sample.md")[1]["version"],view["version"])
             finally:
                 srv.shutdown()
                 worker.join()
@@ -557,3 +565,120 @@ class MemorySystem(unittest.TestCase):
             with self.assertRaises(ValueError):
                 fetch_model.install("hf")
         self.assertEqual(dest.read_bytes(),b"old")
+
+    def test_snapshot_windows_and_conflicting_targets(self):
+        day=dt.date(2027,1,1)
+        expected={None:"unknown",-1:"future",0:"fresh",22:"fresh",23:"soon",30:"soon",31:"expired"}
+        for age,state in expected.items():
+            self.assertEqual(lifecycle.window(age,30,day)["state"],state)
+        self.assertEqual(lifecycle.window(30,30,day)["until"],day.isoformat())
+        items=[dict(file=str(i)+".md",status="volatile",age=age) for i,age in enumerate(expected)]
+        rows=[dict(id=i,status="pending",files=["0.md","0.md"]) for i in ("a","b")]
+        rows.append(dict(id="c",status="applied",files=["0.md"]))
+        self.assertEqual(lifecycle.annotate(items,rows,30,day),dict(due=3,soon=2,conflict=1))
+        self.assertEqual(items[0]["pending"],["a","b"])
+
+    def test_verify_exact_content_and_nested_date(self):
+        day=dt.date(2027,1,1)
+        raw=("\ufeff---\r\nname: sample\r\nmetadata:\r\n  status: volatile\r\n"
+             "  last_verified: '2026-04-12'  # retained\r\n---\r\n# 文本  \r\nlast_verified: 例子\r\n")
+        result=lifecycle.verification(raw.encode(),day)
+        self.assertEqual(result,raw.replace("'2026-04-12'",day.isoformat()))
+        for head in ("metadata:\n  status: volatile", "status: volatile", "status: volatile\nlast_verified:"):
+            doc=f"---\n{head}\n---\n# doc\n"
+            new=lifecycle.verification(doc.encode(),day)
+            self.assertEqual(vault.metadata(frontmatter.loads(new))["last_verified"],day)
+            with self.assertRaises(ValueError):
+                lifecycle.verification(new.encode(),day)
+        with self.assertRaises(ValueError):
+            lifecycle.verification(note("x","content").encode(),day)
+        with self.assertRaises(ValueError):
+            lifecycle.verification(raw.replace("name: sample","last_verified: 2026-04-04").encode(),day)
+
+    def test_verify_restore_and_backup(self):
+        old=self.mem/"snap.md"
+        original=note("snap","正文不变").replace("active","volatile\n  last_verified: 2020-01-01")
+        old.write_bytes(original.encode())
+        view=lifecycle.note(old.name)
+        req=dict(file=old.name,version=view["version"],action="verify")
+        created=lifecycle.propose(req)
+        with self.assertRaisesRegex(ValueError,"已有待审批"):
+            lifecycle.propose(req)
+        self.assertEqual(old.read_bytes(),original.encode())
+        pid=created["id"]
+        _,prop=review.find_proposal(pid)
+        plan=review.preview(prop)
+        self.assertIsNone(plan["warning"])
+        review.decide(pid,"approve",plan["version"])
+        updated=old.read_bytes()
+        self.assertNotEqual(updated,original.encode())
+        self.assertEqual(lifecycle.note(old.name)["body"],view["body"])
+        snapshot,=lifecycle.note(old.name)["history"]
+        self.assertEqual(snapshot["side"],"before")
+        version=lifecycle.compare(old.name,snapshot["key"])
+        self.assertEqual(version["body"],original)
+        self.assertIn("+  last_verified: 2020",version["diff"])
+        request=dict(action="restore",file=old.name,version=version["version"],key=snapshot["key"])
+        restore=lifecycle.propose(request)["id"]
+        self.assertEqual(old.read_bytes(),updated)
+        plan=review.preview(review.find_proposal(restore)[1])
+        review.decide(restore,"approve",plan["version"])
+        self.assertEqual(old.read_bytes(),original.encode())
+        self.assertEqual((config.path("inbox/applied-backups")/restore/old.name).read_bytes(),updated)
+        self.assertEqual(len(lifecycle.note(old.name)["history"]),1)
+
+    def test_verify_blocks_read_drift_and_forged_draft(self):
+        old=self.mem/"snap.md"
+        old.write_bytes(note("snap","first").replace("active","volatile").encode())
+        req=dict(file=old.name,version=lifecycle.note(old.name)["version"],action="verify")
+        old.write_bytes(old.read_bytes()+b"changed")
+        with self.assertRaisesRegex(ValueError,"阅读后"):
+            lifecycle.propose(req)
+        req["version"]=lifecycle.note(old.name)["version"]
+        pid=lifecycle.propose(req)["id"]
+        path,prop=review.find_proposal(pid)
+        prop["proposed_content"]+="forged"
+        vault.write_json(path,prop)
+        plan=review.preview(prop)
+        self.assertTrue(plan["warning"])
+        with self.assertRaises(ValueError):
+            review.decide(pid,"approve",plan["version"])
+        self.assertNotIn(b"forged",old.read_bytes())
+        review.decide(pid,"reject",plan["version"])
+        self.assertEqual(lifecycle.note(old.name)["history"],[])
+
+    def test_restore_is_scoped_and_rechecks_history(self):
+        one=self.mem/"one.md"
+        two=self.mem/"two.md"
+        one.write_bytes(note("one","current").encode())
+        two.write_bytes(note("two","other").encode())
+        p=dict(id="prior",status="applied",kind="new",target_files=["one.md"],
+               proposed_content=note("one","prior"))
+        pf=config.inbox_dir("new-notes")/"prior.json"
+        vault.write_json(pf,p)
+        v=lifecycle.note(one.name)
+        key=v["history"][0]["key"]
+        with self.assertRaises(ValueError):
+            lifecycle.compare(two.name,key)
+        for name in ("MEMORY.md","../one.md",str(one),"file.txt"):
+            with self.assertRaises(ValueError):
+                lifecycle.note(name)
+        pid=lifecycle.propose(dict(action="restore",file=one.name,key=key,version=v["version"]))["id"]
+        plan=review.preview(review.find_proposal(pid)[1])
+        vault.write_json(pf,{**p,"proposed_content":note("one","modified")})
+        with self.assertRaises(ValueError):
+            review.decide(pid,"approve",plan["version"])
+        self.assertIn("current",one.read_text("utf-8"))
+
+    def test_history_keeps_merge_targets_separate(self):
+        for f in ("a","b"):
+            (self.mem/f"{f}.md").write_bytes(note(f,"edited").encode())
+        p=dict(id="joined",kind="merge",status="applied",target_files=["a.md","b.md"],
+               proposed_content=note("b","keep-only"),detail=dict(keep_file="b.md",stub_file="a.md",
+               stub_content=note("a","stub-only")))
+        vault.write_json(config.inbox_dir("merges")/"joined.json",p)
+        for name,allowed,forbidden in (("a.md","stub-only","keep-only"),("b.md","keep-only","stub-only")):
+            v,=lifecycle.note(name)["history"]
+            actual=lifecycle.compare(name,v["key"])["body"]
+            self.assertIn(allowed,actual)
+            self.assertNotIn(forbidden,actual)

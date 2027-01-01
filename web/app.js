@@ -1,3 +1,4 @@
+import {makeLifecycle} from './lifecycle.js';
 import {makeObserver} from './observe.js';
 import { mountGraph } from './graph.js';
 
@@ -102,13 +103,14 @@ function metric(label,value,subtitle,key,color,action){
     <strong>${value}</strong><small>${subtitle}</small><span class="tile">${icon(key,23)}</span></button>`;
 }
 const more=(target,text='查看全部')=>`<a class="more" href="#${target}">${text}${icon('arrow',15)}</a>`;
+const life=makeLifecycle({api,h,pill,icon,show,notify,refresh,proposal,current:()=>s});
 function home(){
   const f=s.freshness, ib=s.inbox, db=s.db;
   const categories=Object.keys(types).filter(k=>s.memories.some(m=>type(m)===k));
   const edges=new Set(s.memories.flatMap(m=>m.targets.map(t=>JSON.stringify([t,m.file].sort()))));
   view.innerHTML=`<section class="metrics">
     ${metric('记忆总数',s.total,`长期 ${s.statuses.active}　快照 ${f.volatile}　归档 ${s.statuses.archived}`,'layers','teal','allnotes')}
-    ${metric('快照新鲜度',pct(f.ratio),f.volatile?`${f.fresh} / ${f.volatile} 条在 ${f.days} 天内核实`:'暂无快照','clock','blue','snapshots')}
+    ${metric('快照新鲜度',pct(f.ratio),f.volatile?`${f.due} 条需复核　${f.soon} 条即将到期`:'暂无快照','clock',f.due?'orange':'blue','snapshots')}
     ${metric('索引同步',db.error?'—':`${db.ready} / ${db.total}`,db.error|| (db.issues.length?`${db.issues.length} 项待同步 · 点击检查`:`全文 ${db.fts} 块　向量 ${db.vectors} 块`),'db',db.error||db.issues.length?'orange':'purple','index')}
     ${metric('提议接受率',pct(ib.accept_rate),`已批准 ${ib.applied}　已驳回 ${ib.rejected}`,'check','orange','history')}
   </section>
@@ -155,17 +157,18 @@ function noteList(notes, snippets){
   return notes.map(m=>`<button class="row note" data-note="${h(m.file)}">
     <span class="kind ${type(m)}">${icon(type(m))}</span>
     <span class="row-body"><b>${h(m.title)}</b><small>${h(snippets?.get(m.file)||m.description||m.file)}</small></span>
-    ${pill(types[type(m)],type(m))}${pill(states[m.status]||m.status,'gray')}
+    ${pill(types[type(m)],type(m))}${life.label(m,pill(states[m.status]||m.status,'gray'))}
     <small>${h(m.updated.slice(0,10))}</small>${icon('right',16)}</button>`).join('')||empty('没有匹配的记忆');
 }
 function library(){
   const tabs={all:'全部',...Object.fromEntries(Object.entries(types).filter(([k])=>s.memories.some(m=>type(m)===k)))};
-  view.innerHTML=`<section class="box collection"><div class="filters">
+  view.innerHTML=`${life.overview(s,status)}<section class="box collection"><div class="filters">
     ${Object.entries(tabs).map(([k,v])=>`<button data-filter="${k}" aria-pressed="${filter===k}">${v} ${s.memories.filter(m=>k==='all'||type(m)===k).length}</button>`).join('')}
-    <select id="status" aria-label="状态">${Object.entries({all:'全部状态',...states}).map(([k,v])=>`<option value="${k}" ${status===k?'selected':''}>${v}</option>`).join('')}</select>
-    <select id="order" aria-label="排序"><option value="time">最近修改</option><option value="title" ${order==='title'?'selected':''}>按名称</option></select>
+    <select id="status" aria-label="状态">${Object.entries({all:'全部状态',...states,...life.filters}).map(([k,v])=>`<option value="${k}" ${status===k?'selected':''}>${v}</option>`).join('')}</select>
+    <select id="order" aria-label="排序"><option value="time">${['due','soon','volatile'].includes(status)?'优先复核':'最近修改'}</option><option value="title" ${order==='title'?'selected':''}>按名称</option></select>
     </div><div id="notes"></div></section>`;
-  const rows=s.memories.filter(m=>(filter==='all'||type(m)===filter)&&(status==='all'||m.status===status));
+  const rows=s.memories.filter(m=>(filter==='all'||type(m)===filter)&&(status==='all'||life.match(m,status)));
+  if(order==='time'&&['due','soon','volatile'].includes(status))rows.sort((a,b)=>(a.validity?.remaining??-Infinity)-(b.validity?.remaining??-Infinity));
   if(order==='title')rows.sort((a,b)=>a.title.localeCompare(b.title,'zh'));
   $('#notes').innerHTML=noteList(rows);
   $('#status').onchange=e=>{status=e.target.value;library()};
@@ -216,14 +219,16 @@ async function openNote(file,trace=null){
     const note=await api('note?file='+encodeURIComponent(file));
     if(detailSeq!==seq)return;
     const linked=s.memories.filter(n=>m.targets.includes(n.file)||n.targets.includes(file));
-    const age=m.status==='volatile'?`<p class="hint">${m.last_verified?'核实日期 '+h(m.last_verified):'缺少核实日期'} · ${m.age==null||m.age<0?'请人工核实':m.age+' 天前'+(m.age>s.freshness.days?'，建议重新核实':'')}</p>`:'';
+    const age=life.panel(m,note);
     show(m.title,`<div class="dialog-body"><div class="tags">${pill(types[type(m)],type(m))}${pill(states[m.status]||m.status,'gray')}<small>${h(m.file)}　${h(m.updated)}</small><button class="more" data-do="copy">${icon('copy',16)}复制正文</button></div>${age}
       ${trace?`<div class="o-why"><small>${h(rankInfo(trace))}<br>匹配 ${h(observer.fields(trace.row))}</small>
         ${trace.event&&trace.position<5?observer.choices(trace.event,trace.position):''}</div>`:''}
       ${linkedProposals(file)}
       <div class="article">${markdown(note.body)}</div>
+      ${life.verifyButton(m,note)}
       ${linked.length?`<h3>关联记忆 · ${linked.length}</h3>${noteList(linked)}`:''}</div>`,'wide');
     currentNote=note.body;
+    life.bind(m,note);
   }catch(e){if(seq===detailSeq)show('无法读取',empty(e.message))}
 }
 function linkedProposals(file){
@@ -300,6 +305,7 @@ function capture(){
 }
 async function proposal(id){
   const p=s.inbox.rows.find(p=>p.id===id);
+  if(!p)return notify('提议已变化，请刷新');
   show(p.title,empty('正在读取提议…'),'wide');
   const seq=detailSeq;
   try{
@@ -398,6 +404,7 @@ document.addEventListener('click',e=>{
   if(d.proposal)proposal(d.proposal);
   if(d.note)openNote(d.note);
   if(d.filter){filter=d.filter;if(page()==='home')status='all';navigate('library')}
+  if(d.review){filter='all';status=status===d.review?'all':d.review;order='time';library()}
   if(d.inbox){inboxFilter=d.inbox;inbox()}
 });
 modal.addEventListener('close',()=>{detailSeq++;if(modal.contains($('#toast')))document.body.appendChild($('#toast'))});
