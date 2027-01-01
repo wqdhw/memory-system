@@ -21,7 +21,7 @@ from filelock import FileLock
 import apply_review as review
 import work_context
 from lib import config, vault, monitor, index_health, semantic, hybrid, benchmark, lifecycle, sessions, projects, experiments, incidents
-from lib import daily, drafts, journal, ratings
+from lib import daily, digests, drafts, journal, ratings
 from lib.retrieval import identifiers
 from lib.catalog import heading, load_memories, search
 
@@ -231,6 +231,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send_data(dict(error="请求大小无效"), 413)
             data = json.loads(self.rfile.read(size))
             if route == "/api/daily":
+                if data.get("action") == "digest":
+                    return self.send_data(dict(**digests.preview(data), failed=digests.failed))
                 if data.get("action") == "timeline":
                     return self.send_data(journal.timeline(data))
                 if data.get("action") == "repository":
@@ -370,6 +372,7 @@ def main():
             raise SystemExit(f"本机端口 {PORT} 已被占用，请检查工作台是否已启动。") from None
         raise
     with server:
+        threading.Thread(target=digests.worker, daemon=True, name="work-digests").start()
         server.serve_forever()
 
 

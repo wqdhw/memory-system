@@ -102,6 +102,36 @@ class DailyTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             journal.timeline(dict(page=False))
 
+    def test_digest_approved_progress_only(self):
+        from lib import digests
+        self.write("明天要做一个没有核实的需求", days=1)
+        self.add()
+        result = digests.preview(dict(weekly=True))
+        self.assertIn("测试已通过", result["text"])
+        self.assertIn("检查下一批数据", result["text"])
+        self.assertNotIn("没有核实", result["text"])
+        self.assertEqual(result["count"], 1)
+        prior = digests.preview(dict(date=str(self.today-dt.timedelta(days=1))))
+        self.assertEqual((prior["count"],prior["total"]), (0,1))
+        self.assertNotIn("测试已通过", prior["text"])
+        with self.assertRaises(ValueError):
+            digests.preview(dict(date=str(self.today+dt.timedelta(days=1))))
+        projects.propose({**self.project, "progress":"等待确认新的结果", "version": daily.board()["ready"][0]["version"]})
+        self.assertEqual(digests.preview({})["excluded"], 1)
+
+    def test_digest_scheduler_local_only(self):
+        from lib import digests
+        self.add()
+        out = config.reports_dir() / "work"
+        digests.scheduled(self.noon)
+        self.assertFalse((out/f"day-{self.today}.txt").exists())
+        digests.scheduled(self.noon.replace(hour=18))
+        self.assertIn("测试已通过", (out/f"day-{self.today}.txt").read_text("utf8"))
+        self.assertEqual(len(list(out.glob("week-*.txt"))), 1)
+        with patch.object(vault, "atomic_write") as save:
+            digests.scheduled(self.noon.replace(hour=19))
+            save.assert_not_called()
+
     def test_local_day_precedes_dedup_and_thread_filter(self):
         self.write("重新检查导出任务", days=1, minute=719)
         self.write("重新检查导出任务", minute=-720)

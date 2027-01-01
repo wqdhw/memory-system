@@ -43,8 +43,42 @@ export function makeJournal({api,h,pill,icon,notify,show,sessions,projects}){
       };
     }catch(e){if(alive(node))node.textContent=e.message}
   }
+  async function digest(weekly,date){
+    const node=panel(weekly?'工作周报':'收工小结');
+    try{
+      const d=await api('daily',{action:'digest',weekly,date});
+      if(!alive(node))return;
+      node.innerHTML=`<div class="journal-search">
+        <input type="date" aria-label="报告日期" value="${h(date||d.end)}">
+        <button class="more" data-switch>${weekly?'切为日报':'切为周报'}</button>
+        <button class="primary" data-copy>复制正文</button></div>
+        <p class="hint">${d.count} 个项目环境 · 暂缓 ${d.excluded} 个。仅包含批准进展，可编辑后复制。切换日期或关闭后编辑会丢弃。</p>
+        <textarea aria-label="报告正文" class="journal-text" rows="9">${h(d.text)}</textarea>
+        <p class="hint">工作台运行时，18 点后自动在本机 reports/work 生成有进展的日报和周报。</p>
+        ${d.failed?'<p class="warn">上次自动生成失败，请检查本机报告目录与权限。</p>':''}
+        <h3>待核实线索 · ${d.total} 组</h3>
+        <p class="hint">最多显示最近 12 组，不计入报告。点开可选择摘录起草档案。</p>
+        <div class="resume-meta">${d.topics.map(t=>pill(t.name+' '+t.count,'gray')).join('')}</div>
+        ${warning(d)}
+        ${d.clues.map((c,i)=>`<button class="day-thread" data-clue="${i}">
+          <span class="resume-meta">${pill(c.name,'teal')} <time>${h(c.time)}</time><small>${c.count} 条 ${icon('right',14)}</small></span>
+          <span class="day-snippet">${h(c.text)}</span></button>`).join('')}`;
+      const input=node.querySelector('input');
+      input.onchange=()=>{if(input.value)digest(weekly,input.value)};
+      node.querySelector('[data-switch]').onclick=()=>digest(!weekly,input.value);
+      node.querySelector('[data-copy]').onclick=async()=>{
+        const text=node.querySelector('textarea');
+        try{await navigator.clipboard.writeText(text.value);notify('已复制报告正文')}
+        catch{text.select();notify('请手动复制选中的正文')}
+      };
+      node.querySelectorAll('[data-clue]').forEach(b=>b.onclick=()=>{
+        const c=d.clues[b.dataset.clue];
+        sessions.timeline(c,{day:c.day});
+      });
+    }catch(e){if(alive(node))node.textContent=e.message}
+  }
   return bar=>{
-    const tools=[['工作时间线',()=>timeline()]];
+    const tools=[['工作时间线',()=>timeline()],['收工小结',()=>digest(false)],['工作周报',()=>digest(true)]];
     bar.innerHTML=tools.map(([label],i)=>`<button data-tool="${i}">${h(label)}</button>`).join('');
     bar.onclick=e=>{
       const b=e.target.closest('[data-tool]');

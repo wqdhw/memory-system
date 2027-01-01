@@ -481,3 +481,6 @@ textarea{resize:vertical}
 .journal-panel .day-thread{display:block;width:100%;padding:14px 4px;border-top:1px solid var(--line)}
 .journal-panel article.day-thread{cursor:default}
 .journal-panel .resume-meta{flex-wrap:wrap}
+
+.journal-text{width:100%;resize:vertical;padding:14px;font:inherit;line-height:1.7;border-radius:10px;background:var(--lite);color:var(--ink);border:1px solid var(--line)}
+.journal-panel h3{margin:20px 0 8px;font-size:16px}
