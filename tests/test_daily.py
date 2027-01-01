@@ -212,6 +212,26 @@ class DailyTest(unittest.TestCase):
         out = backups.handle(dict(action="restore",name=r["name"],confirmed=True))
         self.assertTrue((Path(out["directory"])/"dashboard.py").exists())
 
+    def test_scope_name_boundaries(self):
+        from lib import journal
+        for text in ("预约服务2 测试区", "预约服务 测试区B", "新预约服务 测试区", "预约服务-2 测试区"):
+            self.assertFalse(journal.in_scope(text, self.project))
+        self.assertTrue(journal.in_scope("项目：预约服务，环境：测试区。", self.project))
+        self.assertFalse(journal.in_scope("alpha", dict(project="alpha", environment="alpha")))
+
+    def test_progress_and_decision_deduplication(self):
+        from lib import journal, digests
+        self.add(decision="本机", rationale="离线", progress="完成导出")
+        self.add(version=daily.board()["ready"][0]["version"], progress="完成导出\n通过计数检查")
+        w = digests.preview(dict(weekly=True))
+        for line in ("完成导出", "通过计数检查"):
+            self.assertEqual(w["text"].count(line), 1)
+        rows = journal.decisions()["rows"]
+        self.assertEqual(len(rows), 1)
+        self.assertTrue(rows[0]["active"])
+        self.add(environment="另一环境", decision="本机", rationale="离线")
+        self.assertEqual(len(journal.decisions()["rows"]), 2)
+
     def test_local_day_precedes_dedup_and_thread_filter(self):
         self.write("重新检查导出任务", days=1, minute=719)
         self.write("重新检查导出任务", minute=-720)

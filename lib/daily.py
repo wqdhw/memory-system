@@ -63,6 +63,7 @@ def board():
         ready.append(dict(**identity, verified=c["verified"], version=c["version"], key=_signature(today, c),
                           progress=c["fields"]["progress"], blockers=c["fields"]["blockers"],
                           decision=c["fields"]["decision"], rationale=c["fields"]["rationale"],
+                          alternatives=c["fields"]["alternatives"],
                           next_step=c["fields"]["next_step"], incidents=c.get("incidents", [])))
     # 有阻碍的项目放在前面，组内按核实日期从新到旧。同日保留项目名称顺序。
     ready.sort(key=lambda c: (bool(c["blockers"]), c["verified"]), reverse=True)

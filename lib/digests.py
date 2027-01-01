@@ -14,7 +14,9 @@ def period(day, weekly):
 
 def build(day, weekly, hints=True):
     start, end = period(day, weekly)
-    events = journal.history(start, end)
+    past = journal.history(dt.date.min, end)
+    events = [e for e in past if e["time"][:10] >= start.isoformat()]
+    known = {(e["file"], e["version"]):set(e["fields"]["progress"].splitlines()) for e in past}
     ready = {c["file"]: c for c in daily.board()["ready"]}
     label = "工作周报" if weekly else "工作小结"
     span = f"{start} 至 {end}" if weekly else str(day)
@@ -30,10 +32,14 @@ def build(day, weekly, hints=True):
         lines.extend(["", f"【{current['project']} · {current['environment']}】"])
         seen = set()
         for r in reversed(rows):
-            value = r["fields"]["progress"]
-            if value not in seen:
-                lines.append(f"{r['time'][:10]}  {value}")
-                seen.add(value)
+            previous = known.get((file, r["previous"]), set())
+            for value in r["fields"]["progress"].splitlines():
+                key = " ".join(value.split())
+                if key and value not in previous and key not in seen:
+                    lines.append(f"{r['time'][:10]}  {value}")
+                    seen.add(key)
+        if not seen:
+            lines.append("本期更新了档案，未新增进展。")
         # 审批时间只有分钟精度。同分钟内多次变更时，不能靠版本摘要猜先后。
         last = [r for r in rows if r["time"] == rows[0]["time"]]
         latest = next((r for r in last if r["version"] == current["version"]), None)

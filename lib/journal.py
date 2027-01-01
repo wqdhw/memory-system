@@ -1,6 +1,7 @@
 """跨来源的工作时间线。审批历史和会话线索分别读取、标注。"""
 import datetime as dt
 import json
+import re
 import sqlite3
 import time
 
@@ -24,7 +25,7 @@ def history(start, end):
             card = projects._parse(path, p["proposed_content"].encode("utf8"))
         except (KeyError, TypeError, ValueError, AttributeError, OSError):
             continue
-        events.append(dict(**card, time=when.strftime("%Y-%m-%d %H:%M"), links=p.get("source_refs") or []))
+        events.append(dict(**card, previous=(p.get("base_hashes") or {}).get(path.name), time=when.strftime("%Y-%m-%d %H:%M"), links=p.get("source_refs") or []))
     return sorted(events, key=lambda r: (r["time"], r["version"]), reverse=True)
 
 
@@ -51,6 +52,15 @@ def entries(start, end):
         if problems:
             issues.append(name)
     return sorted(rows.values(), key=lambda r: r["ts"], reverse=True), issues
+
+
+def in_scope(text, profile):
+    """要求两个不重叠的完整名称。字母、数字、汉字和编号连接符都算名字的一部分。"""
+    text = retrieval.normalize(text)
+    def spans(key):
+        label = retrieval.normalize(profile[key])
+        return [m.span() for m in re.finditer(r"(?<![\w.-])"+re.escape(label)+r"(?![\w.-])", text)]
+    return any(a >= d or c >= b for a,b in spans("project") for c,d in spans("environment"))
 
 
 def timeline(data):
@@ -85,7 +95,7 @@ def timeline(data):
             continue
         match = (item["name"], str(item["ts"]), item["ref"][:12]) in linked
         if profile and not match:
-            if not all(retrieval.normalize(profile[k]) in text for k in ("project", "environment")):
+            if not in_scope(text, profile):
                 continue
         k = item["thread"], item["day"]
         if k not in groups:
@@ -101,16 +111,23 @@ def timeline(data):
 
 def decisions():
     """历史记录保留当时采用的版本，另列当前可用的选择，避免倒推有效状态。"""
-    current = {c["file"]:c["version"] for c in daily.board()["ready"]}
-    rows, seen = [], set()
-    for event in history(dt.date.min, dt.date.today()):
-        fields = event["fields"]
-        if not fields["decision"] or event["version"] in seen:
+    current = {c["file"]: c for c in daily.board()["ready"]}
+    events = history(dt.date.min, dt.date.today())
+    def choice(e):
+        return tuple(e["fields"][k] for k in ("decision", "rationale", "alternatives"))
+    choices = {(e["file"], e["version"]): choice(e) for e in events}
+    rows, marked = [], set()
+    for event in events:
+        name = event["file"]
+        decision, reason, other = value = choice(event)
+        if not decision or choices.get((name, event["previous"])) == value:
             continue
-        seen.add(event["version"])
+        card = current.get(name)
+        active = bool(card and name not in marked and card["decision"] == decision
+                      and card["rationale"] == reason and card["alternatives"] == other)
+        if active:
+            marked.add(name)
         rows.append(dict(project=event["project"], environment=event["environment"], time=event["time"],
-                         active=current.get(event["file"]) == event["version"],
-                         decision=fields["decision"], rationale=fields["rationale"],
-                         alternatives=fields["alternatives"]))
+                         active=active, decision=decision, rationale=reason, alternatives=other))
     rows.sort(key=lambda row: not row["active"])
     return dict(rows=rows)
