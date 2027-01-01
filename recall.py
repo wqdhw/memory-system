@@ -6,7 +6,7 @@ import time
 
 from lib import monitor
 
-from lib import hybrid, semantic
+from lib import hybrid, ratings, semantic
 
 
 def main():
@@ -98,7 +98,7 @@ def main():
     start = time.perf_counter()
     requested = args.mode or ("hybrid" if semantic.index_path().is_file() else "lexical")
     results, mode, warning = hybrid.run(args.query,requested)
-    results = results[:args.k]
+    results = ratings.order(results)[:args.k]
     if warning:
         print(warning, file=sys.stderr)
     if mode == "hybrid" and results and not any(r.get("semantic_rank") for r in results):
@@ -110,7 +110,9 @@ def main():
         print(json.dumps(results, ensure_ascii=False))
     else:
         for i, r in enumerate(results, 1):
-            print(f"{i}. {r['file']}   {r['score']}")
+            label = {"preferred": " · 优先参考", "review": " · 手动标记需复核",
+                     "unavailable": " · 反馈不可用"}.get(r.get("rating"), "")
+            print(f"{i}. {r['file']}   {r['score']}{label}")
             print("   " + " ".join(r["snippet"].splitlines()))
         if not results:
             print("未找到匹配的记忆")

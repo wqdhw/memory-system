@@ -166,21 +166,23 @@ function proposalRow(p,compact=false){
 function noteList(notes, snippets){
   return notes.map(m=>`<button class="row note" data-note="${h(m.file)}">
     <span class="kind ${type(m)}">${icon(type(m))}</span>
-    <span class="row-body"><b>${h(m.title)}</b><small>${h(snippets?.get(m.file)||m.description||m.file)}</small></span>
+    <span class="row-body"><b>${m.rating==='review'?'<span class="rating-tag caution">待复核</span>':m.rating==='preferred'?'<span class="rating-tag">优先</span>':''}${h(m.title)}</b><small>${h(snippets?.get(m.file)||m.description||m.file)}</small></span>
     ${pill(types[type(m)],type(m))}${life.label(m,pill(states[m.status]||m.status,'gray'))}
     <small>${h(m.updated.slice(0,10))}</small>${icon('right',16)}</button>`).join('')||empty('没有匹配的记忆');
 }
 function library(){
+  const visible=s.memories.filter(m=>status==='all'||life.match(m,status));
   const tabs={all:'全部',...Object.fromEntries(Object.entries(types).filter(([k])=>s.memories.some(m=>type(m)===k)))};
-  view.innerHTML=`${life.overview(s,status)}<section class="box collection"><div class="filters">
-    ${Object.entries(tabs).map(([k,v])=>`<button data-filter="${k}" aria-pressed="${filter===k}">${v} ${s.memories.filter(m=>k==='all'||type(m)===k).length}</button>`).join('')}
+  view.innerHTML=`${life.overview(s,status)}<section class="box collection">${life.summary(s.ratings,status)}<div class="filters">
+    ${Object.entries(tabs).map(([k,v])=>`<button data-filter="${k}" aria-pressed="${filter===k}">${v} ${visible.filter(m=>k==='all'||type(m)===k).length}</button>`).join('')}
     <select id="status" aria-label="状态">${Object.entries({all:'全部状态',...states,...life.filters}).map(([k,v])=>`<option value="${k}" ${status===k?'selected':''}>${v}</option>`).join('')}</select>
     <select id="order" aria-label="排序"><option value="time">${['due','soon','volatile'].includes(status)?'优先复核':'最近修改'}</option><option value="title" ${order==='title'?'selected':''}>按名称</option></select>
     </div><div id="notes"></div></section>`;
-  const rows=s.memories.filter(m=>(filter==='all'||type(m)===filter)&&(status==='all'||life.match(m,status)));
+  const rows=visible.filter(m=>filter==='all'||type(m)===filter);
   if(order==='time'&&['due','soon','volatile'].includes(status))rows.sort((a,b)=>(a.validity?.remaining??-Infinity)-(b.validity?.remaining??-Infinity));
   if(order==='title')rows.sort((a,b)=>a.title.localeCompare(b.title,'zh'));
-  $('#notes').innerHTML=noteList(rows);
+  const noMarks=status==='review'?'没有手动标记为待复核的记忆':status==='preferred'?'没有标记为优先参考的记忆':'';
+  $('#notes').innerHTML=!rows.length&&noMarks&&filter==='all'?empty(noMarks):noteList(rows);
   $('#status').onchange=e=>{status=e.target.value;library()};
   $('#order').onchange=e=>{order=e.target.value;library()};
 }
@@ -231,8 +233,9 @@ async function openNote(file,trace=null){
     const linked=s.memories.filter(n=>m.targets.includes(n.file)||n.targets.includes(file));
     const age=life.panel(m,note);
     show(m.title,`<div class="dialog-body"><div class="tags">${pill(types[type(m)],type(m))}${pill(states[m.status]||m.status,'gray')}<small>${h(m.file)}　${h(m.updated)}</small><button class="more" data-do="copy">${icon('copy',16)}复制正文</button></div>${age}
-      ${trace?`<div class="o-why"><small>${h(rankInfo(trace))}<br>匹配 ${h(observer.fields(trace.row))}</small>
+      ${trace?`<div class="o-why"><small>${h(rankInfo(trace))}<br>本次匹配 · ${h(observer.fields(trace.row))}</small>
         ${trace.event&&trace.position<5?observer.choices(trace.event,trace.position):''}</div>`:''}
+      ${life.controls(m,note)}
       ${linkedProposals(file)}
       <div class="article">${markdown(note.body)}</div>
       ${life.verifyButton(m,note)}
@@ -253,6 +256,8 @@ function rankInfo(trace){
   if(r.semantic_rank)ranks.push('语义第 '+r.semantic_rank+' 名');
   if(r.cosine!=null)ranks.push((r.matched==='summary'?'摘要':'片段')+'相似度 '+r.cosine.toFixed(3));
   if(r.reserved)ranks.push('保留强全文候选');
+  if(r.rating==='review')ranks.push('检索时已标记需复核，放在末尾');
+  if(r.rating==='preferred')ranks.push('检索时已标记同分优先');
   return [modeNames[trace.mode]+'第 '+(trace.position+1)+' 名',...ranks].join(' · ');
 }
 function openSearch(){
@@ -273,7 +278,10 @@ function openSearch(){
         const batch=q?await api('search',{q,trace:true,mode}):{rows:[]};
         const result=batch.rows;
         if(id!==searchSeq||!field.isConnected)return;
-        const notes=q?result.map(r=>s.memories.find(m=>m.file===r.file)).filter(Boolean):s.memories.slice(0,5);
+        const notes=q?result.map(r=>{
+          const m=s.memories.find(m=>m.file===r.file);
+          return m&&{...m,rating:r.rating};
+        }).filter(Boolean):s.memories.slice(0,5);
         $('#matches').innerHTML=`<h3>${q?modeNames[batch.mode]+'检索 · '+notes.length+' 条 · '+batch.ms+' ms':'最近更新'}</h3>`+noteList(notes,new Map(result.map(r=>[r.file,r.snippet])));
         if(!notes.length&&batch.has_id)$('#matches').innerHTML=empty('没有找到匹配该编号的记忆。请核对编号，或去掉编号按主题查找。');
         if(batch.mode==='hybrid'&&result.length&&!result.some(r=>r.semantic_rank)){
@@ -398,7 +406,7 @@ async function runHealth(){
 function navigate(target){
   if(page()===target)render();else location.hash=target;
 }
-const observer=makeObserver({view,api,h,icon,pct,pill,show,notify,refresh,runHealth,openSearch,openNote});
+const observer=makeObserver({view,api,h,icon,pct,pill,show,notify,refresh,runHealth,openSearch,openNote,ratingsSummary:life.summary});
 const actions={
   close:()=>modal.close(),approve:()=>confirmDecision('approve'),reject:()=>confirmDecision('reject'),
   'commit-approve':()=>commit('approve'),'commit-reject':()=>commit('reject'),
@@ -422,7 +430,7 @@ document.addEventListener('click',e=>{
   if(d.proposal)proposal(d.proposal);
   if(d.note)openNote(d.note);
   if(d.filter){filter=d.filter;if(page()==='home')status='all';navigate('library')}
-  if(d.review){filter='all';status=status===d.review?'all':d.review;order='time';library()}
+  if(d.review){filter='all';status=page()==='library'&&status===d.review?'all':d.review;order='time';navigate('library')}
   if(d.inbox){inboxFilter=d.inbox;inbox()}
 });
 modal.addEventListener('close',()=>{detailSeq++;if(modal.contains($('#toast')))document.body.appendChild($('#toast'))});

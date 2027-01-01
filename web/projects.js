@@ -4,7 +4,7 @@ import {makeExperiments} from './experiments.js';
 export function makeProjects({api,view,modal,h,icon,pill,show,notify,refresh,openNote,proposal,openFailures}){
   const labels={progress:'已确认进展',next_step:'下一步',blockers:'待核实与阻碍',baseline:'实验基线',settings:'实验配置',result:'实验结果'};
   const states={fresh:'有效',soon:'即将到期',expired:'已过期',unknown:'需核实',future:'日期异常',archived:'已归档'};
-  const valid=c=>['fresh','soon'].includes(c.validity.state);
+  const valid=c=>['fresh','soon'].includes(c.validity.state)&&!['review','unavailable'].includes(c.rating);
   const request=(action,data={})=>api('projects',{...data,action});
   const experiments=makeExperiments({request,modal,h,icon,pill,show,notify});
   const incidents=makeIncidents({api,view,modal,h,icon,pill,show,notify,refresh,openNote,proposal,tabs,openFailures});
@@ -30,6 +30,7 @@ export function makeProjects({api,view,modal,h,icon,pill,show,notify,refresh,ope
       <div class="resume-meta">
         ${pill(states[state],state==='fresh'?'teal':'orange')}
         <span>核实于 ${h(c.verified||'未知')}${valid(c)?' · 有效至 '+h(c.validity.until):''}</span>
+        ${c.rating==='review'?pill('手动待复核','orange'):c.rating==='unavailable'?pill('标记不可用','orange'):''}
         ${c.pending?'<a class="more" href="#inbox">待审变更</a>':''}
       </div>
       ${valid(c)?`<dl>${lines}</dl>`:`<details><summary>仅供核对 · 查看历史进展</summary><dl>${lines}</dl></details>`}
@@ -39,7 +40,7 @@ export function makeProjects({api,view,modal,h,icon,pill,show,notify,refresh,ope
       <div class="work-actions">
         <button data-record="${index}">${icon('health',15)}记录故障</button>
         ${c.experiment&&valid(c)?`<button data-comparison="${index}">${icon('observe',15)}实验对比</button>`:''}
-        <button data-open="${index}">${icon('clock',15)}原文与历史</button>
+        <button data-open="${index}">${icon('clock',15)}原文、反馈与历史</button>
         ${c.pending?'':`<button data-update="${index}">${icon('edit',15)}${valid(c)?'更新进展':'重新核实'}</button>`}
         ${valid(c)?`<button data-brief="${index}">${icon('copy',15)}复制接续摘要</button>`:''}
       </div></article>`;

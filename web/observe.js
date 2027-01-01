@@ -1,5 +1,5 @@
 // 观察数据只在进入页面或手动刷新时读取。历史题目来自匹配的本机题集。
-export function makeObserver({view,api,h,icon,pct,pill,show,notify,refresh,runHealth,openSearch,openNote}){
+export function makeObserver({view,api,h,icon,pct,pill,show,notify,refresh,runHealth,openSearch,openNote,ratingsSummary}){
   let data,loading=0,repairing=false;
   const tags={title:'标题或文件名',description:'摘要',body:'正文',exact:'完整短语',related:'中英词表扩展',semantic:'语义相近'};
   const fields=r=>r.fields.map(f=>tags[f]).join(' · ');
@@ -110,7 +110,7 @@ export function makeObserver({view,api,h,icon,pct,pill,show,notify,refresh,runHe
   }
 
   function choices(event,position,selected){
-    return `<div class="o-feedback" data-event="${h(event)}" data-position="${position}">
+    return `<div class="o-feedback" role="group" aria-label="仅评价本次匹配" data-event="${h(event)}" data-position="${position}">
       ${[['useful','有用'],['irrelevant','不相关']].map(([k,v])=>`<button type="button" aria-pressed="${selected===k}" data-rate="${k}">${v}</button>`).join('')}
     </div>`;
   }
@@ -123,11 +123,11 @@ export function makeObserver({view,api,h,icon,pct,pill,show,notify,refresh,runHe
       await api('feedback',{event,position:Number(position),value});
       group.querySelectorAll('button').forEach(b=>b.setAttribute('aria-pressed',String(b.dataset.rate===value)));
       if(location.hash==='#observe')await load(true);
-      notify(value==='clear'?'已撤销反馈':'反馈已保存在本机');
+      notify(value==='clear'?'已撤销反馈':'已记录本次匹配反馈');
     }catch(e){notify(e.message)}finally{delete group.dataset.busy}
   }
 
-  function logCard(t){
+  function logCard(t,ratings){
     const rows=t.recent.map(r=>{
       const first=r.top[0], name=first?.file|| (first?'原文件已移走':'无结果');
       return `<details class="o-trace" data-id="${r.id}">
@@ -141,6 +141,7 @@ export function makeObserver({view,api,h,icon,pct,pill,show,notify,refresh,runHe
     }).join('');
     const max=Math.max(...Object.values(t.days),1);
     return `<section class="box o-box o-log">
+      ${ratingsSummary(ratings)}
       ${title('检索记录',pill('近 7 天','gray'))}
       <div class="o-stats">
         ${smallStat('请求',t.count)}${smallStat('无结果',t.empty)}${smallStat('耗时 P95',h(fmtMs(t.p95)))}${smallStat('有用 / 不相关',t.useful+' / '+t.irrelevant)}
@@ -148,7 +149,7 @@ export function makeObserver({view,api,h,icon,pct,pill,show,notify,refresh,runHe
       ${t.count?`<div class="o-bars">${Object.entries(t.days).map(([day,n])=>`<div><span>${n}</span><i style="height:${Math.max(2,40*n/max)}px"></i><small>${day.slice(5)}</small></div>`).join('')}</div>
         <p class="hint">网页 ${t.web} 次 · CLI ${t.cli} 次 · 回退 ${t.fallbacks} 次 · 打开 ${t.opened} 个候选 · 最近 ${t.recent.length} 次请求</p>${rows}`:
         `<div class="o-blank">${icon('search',25)}<b>最近还没有检索记录</b><p>用工作台或 recall.py 搜索后，可在这里查看候选排名和耗时。</p><button data-obs="search" class="more">搜索记忆 ${icon('arrow',15)}</button></div>`}
-      <p class="hint o-end">只统计本机网页和 CLI 的检索请求，不含直接 MCP 调用。打开与反馈分开统计，只有手动反馈计入“有用”。</p>
+      <p class="hint o-end">只统计本机网页和 CLI 的检索请求，不含直接 MCP 调用。打开与反馈分开统计，“有用”和“不相关”只评价当次匹配，不影响其他检索。</p>
     </section>`;
   }
 
@@ -187,7 +188,7 @@ export function makeObserver({view,api,h,icon,pct,pill,show,notify,refresh,runHe
       const opened=[...view.querySelectorAll('details[open]')].map(d=>d.dataset.id);
       data=next;
       view.innerHTML=`<div class="observatory">
-        ${indexCard(next.db)}${benchmark(next.history,next.checking,next.db)}${compareCard(next.semantic,next.comparison,next.checking)}${logCard(next.traces)}${historyCard(next.history)}
+        ${indexCard(next.db)}${benchmark(next.history,next.checking,next.db)}${compareCard(next.semantic,next.comparison,next.checking)}${logCard(next.traces,next.ratings)}${historyCard(next.history)}
         </div><p class="o-policy">检索事件在本机保留 30 天，体检成绩保留 90 天。观测库不保存查询原文、文件名或记忆正文。</p>`;
       if(keep)view.querySelectorAll('.o-trace').forEach(d=>d.open=opened.includes(d.dataset.id));
     }catch(e){if(id===loading&&location.hash==='#observe')view.innerHTML=`<div class="empty">${h(e.message)}</div>`}

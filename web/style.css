@@ -364,3 +364,15 @@ textarea{resize:vertical}
  .work-tabs a{padding-inline:8px}
  .case-lookup select{width:100%}
 }
+
+/* 当前版本的本机标记 */
+.rating-summary{padding:0 0 16px;margin:0 0 16px;border-bottom:1px solid var(--line)}
+.collection>.rating-summary{padding-top:16px;margin-bottom:0}
+.rating-summary h3{font-size:15px;margin:0 0 4px}
+.note-rating{padding:14px 16px;margin:16px 0;display:flex;gap:12px;align-items:center;justify-content:space-between;flex-wrap:wrap;border:1px solid var(--line);border-radius:12px}
+.note-rating>div:first-child{flex:1 1 270px}
+.note-rating strong{font-size:14px}
+.note-rating small{display:block;margin-top:4px;line-height:1.65}
+.note-rating [data-rating=review][aria-pressed=true],.rating-tag.caution{color:var(--red);background:color-mix(in srgb,var(--red) 10%,var(--panel))}
+.rating-tag{display:inline-block;font-size:12px;margin-right:6px;border-radius:5px;padding:1px 5px;background:var(--wash);color:var(--accent);vertical-align:1px}
+.case-related button.more{margin:4px 0 8px;font-size:13px}

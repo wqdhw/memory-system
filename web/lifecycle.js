@@ -2,10 +2,11 @@
 export function makeLifecycle({api,h,pill,icon,show,notify,refresh,proposal,current}){
   const due=m=>['expired','unknown','future'].includes(m.validity?.state);
   const collisions=m=>m.pending?.length>1;
-  const tests={due,soon:m=>m.validity?.state==='soon',conflict:collisions};
+  const tests={review:m=>m.rating==='review',preferred:m=>m.rating==='preferred',due,soon:m=>m.validity?.state==='soon',conflict:collisions};
   const match=(m,filter)=>Object.hasOwn(tests,filter)?tests[filter](m):m.status===filter;
   const stateNames={expired:'已过期',unknown:'日期待核实',future:'日期异常',soon:'即将到期',fresh:'有效'};
-  const filters={due:'需复核',soon:'7 天内到期',conflict:'提议冲突'};
+  const filters={due:'到期或日期异常',soon:'7 天内到期',conflict:'提议冲突'};
+  const marks={review:'手动待复核',preferred:'优先参考'};
 
   function label(m,normal){
     if(collisions(m))return pill('提议冲突','orange');
@@ -17,7 +18,7 @@ export function makeLifecycle({api,h,pill,icon,show,notify,refresh,proposal,curr
 
   function overview(s,active){
     const f=s.freshness;
-    if(!f.volatile&&!f.conflict)return '';
+    if(Object.hasOwn(marks,active)||(!f.volatile&&!f.conflict))return '';
     const snaps=s.memories.filter(m=>m.validity).sort((a,b)=>(a.validity.remaining??-Infinity)-(b.validity.remaining??-Infinity));
     const next=snaps[0], v=next?.validity;
     const notice=!next?'多条待审提议指向同一文件':due(next)?'有快照需要人工核实':
@@ -38,6 +39,60 @@ export function makeLifecycle({api,h,pill,icon,show,notify,refresh,proposal,curr
               <div><small>${x.until?'有效至 '+h(x.until):'请检查核实日期'}</small>${icon('right',14)}</div>
             </button>`;
         }).join('')}</div>`:''}</section>`;
+  }
+
+  function summary(counts,active){
+    if(counts?.unavailable)return '<p class="warn">本机标记文件暂不可读。搜索按原顺序显示，项目摘要和故障提示已暂停。</p>';
+    if(!counts)return '';
+    const message=Object.hasOwn(marks,active)?"仅显示选中的标记。再次点击可查看全部记忆。":counts.review?'点击「手动待复核」查看暂缓使用的记忆。':'打开任意一条记忆，可标记优先参考或需要复核。';
+    return `<div class="life-top rating-summary">
+      <div><h3>记忆标记</h3><small>${message}</small></div>
+      <div class="life-filters">${Object.entries(marks).map(([key,title])=>
+        `<button data-review="${key}" aria-pressed="${active===key}">${title} <b>${counts[key]}</b></button>`).join('')}</div>
+      </div>`;
+  }
+
+  function controls(m,note){
+    if(note.rating==='unavailable')return '<p class="warn">本机标记文件暂不可读，无法更新标记。</p>';
+    const current=note.rating||'';
+    const valid=(note.status||'active')==='active'||(note.status==='volatile'&&['fresh','soon'].includes(m.validity?.state));
+    const hint=current==='review'?'搜索时排在末尾，暂停用于项目摘要和故障提示。再次点击可撤销。':
+      current==='preferred'?'有效且同分时优先展示。再次点击可撤销。':!valid?'归档或过期后不参与优先排序。仍可加入待复核列表。':
+      '同分时优先参考。需复核的记忆排到末尾，暂停用于项目摘要和故障提示。';
+    return `<section class="note-rating" aria-label="当前版本标记">
+      <div><strong>当前版本</strong><small aria-live="polite">${hint}</small></div>
+      <div class="life-filters">
+        ${valid||current==='preferred'?`<button type="button" data-rating="preferred" aria-pressed="${current==='preferred'}">${icon('check',15)}优先参考</button>`:''}
+        <button type="button" data-rating="review" aria-pressed="${current==='review'}">${icon('clock',15)}需要复核</button>
+      </div></section>`;
+  }
+
+  function bindRating(box,m,note){
+    const panel=box.querySelector('.note-rating');
+    if(!panel)return;
+    panel.onclick=async e=>{
+      const button=e.target.closest('[data-rating]');
+      if(!button||panel.dataset.busy)return;
+      const previous=note.rating||'', key=button.dataset.rating;
+      const value=key===previous?'':key;
+      panel.dataset.busy='1';
+      panel.querySelectorAll('button').forEach(b=>b.disabled=true);
+      try{
+        const result=await api('ratings',{file:m.file,version:note.version,previous,value});
+        note.rating=result.rating;
+        await refresh();
+        if(panel.isConnected&&box.open){
+          panel.outerHTML=controls(m,note);
+          bindRating(box,m,note);
+          box.querySelector(`[data-rating="${key}"]`)?.focus({preventScroll:true});
+          notify(!value?'已撤销当前版本的标记':value==='preferred'?'同分时优先参考此版本':'已加入手动待复核列表');
+        }
+      }catch(err){notify(err.message)}
+      finally{
+        delete panel.dataset.busy;
+        panel.querySelectorAll('button').forEach(b=>b.disabled=false);
+      }
+    };
   }
 
   function panel(m,note){
@@ -62,6 +117,7 @@ export function makeLifecycle({api,h,pill,icon,show,notify,refresh,proposal,curr
 
   function bind(m,note){
     const box=document.querySelector('#modal');
+    bindRating(box,m,note);
     const verify=box.querySelector('[data-verify]');
     if(verify)verify.onclick=()=>draft(verify,m,note.version,'verify');
     box.querySelectorAll('[data-version]').forEach(b=>{
@@ -98,5 +154,5 @@ export function makeLifecycle({api,h,pill,icon,show,notify,refresh,proposal,curr
       notify(result.message);
     }catch(err){notify(err.message)}finally{btn.disabled=false}
   }
-  return {label,filters,match,overview,panel,bind,verifyButton};
+  return {label,filters:{...filters,...marks},match,overview,panel,bind,verifyButton,summary,controls};
 }

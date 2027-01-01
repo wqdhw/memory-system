@@ -18,6 +18,7 @@ from filelock import FileLock
 
 import apply_review as review
 from lib import config, vault, monitor, index_health, semantic, hybrid, benchmark, lifecycle, sessions, projects, experiments, incidents
+from lib import ratings
 from lib.retrieval import identifiers
 from lib.catalog import heading, load_memories, search
 
@@ -41,7 +42,7 @@ def observations():
         comparison = benchmark.latest(state)
     except (OSError,sqlite3.Error):
         raise ValueError("本机观测记录暂不可用，检索与记忆库仍可使用")
-    return dict(db=db_counts(), history=history, traces=traces, checking=HEALTH_LOCK.locked(),
+    return dict(db=db_counts(), history=history, traces=traces, ratings=ratings.annotate(memories), checking=HEALTH_LOCK.locked(),
                 semantic=state, comparison=comparison)
 
 
@@ -49,6 +50,7 @@ def api_search(data):
     query = str(data["q"]).strip()[:256]
     start = time.perf_counter()
     rows, mode, warning = hybrid.run(query, data.get("mode", "lexical"))
+    rows = ratings.order(rows)
     elapsed = round((time.perf_counter()-start)*1000,2)
     event = monitor.track_search(rows, "web", elapsed, mode, bool(warning)) if query and data.get("trace") else None
     if data.get("trace"):
@@ -112,7 +114,7 @@ def api_stats():
     volatile = statuses["volatile"]
     fresh = sum(m["status"] == "volatile" and m["age"] is not None and 0 <= m["age"] <= days for m in memories)
     return dict(now=f"{dt.datetime.now():%Y-%m-%d %H:%M:%S}", total=len(memories), skipped=skipped,
-                statuses=statuses, memories=memories, db=db_counts(), inbox=inbox,
+                statuses=statuses, memories=memories, ratings=ratings.annotate(memories), db=db_counts(), inbox=inbox,
                 freshness=dict(**attention, fresh=fresh, volatile=volatile, days=days, ratio=round(fresh*100/volatile) if volatile else None),
                 runs=last_runs(), reports=last_reports(), project=cfg["basic_memory_project"], token=TOKEN,
                 health=LATEST, checking=HEALTH_LOCK.locked(),
@@ -250,6 +252,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send_data(review.decide(data["id"], data["action"], data["version"], data.get("reason", "")))
             if route == "/api/search":
                 return self.send_data(api_search(data))
+            if route == "/api/ratings":
+                return self.send_data(ratings.update(data))
             if route == "/api/feedback":
                 return self.send_data(monitor.feedback(data["event"],data["position"],data["value"]))
             if route in ("/api/semantic", "/api/compare"):
@@ -301,7 +305,7 @@ class Handler(BaseHTTPRequestHandler):
                 name = params["file"][0]
                 if name != Path(name).name:
                     raise ValueError("文件名无效")
-                return self.send_data(lifecycle.note(name))
+                return self.send_data(ratings.detail(name, lifecycle.note(name)))
             if route == "/api/version":
                 return self.send_data(lifecycle.compare(params["file"][0], params["key"][0]))
             if route == "/api/proposal":

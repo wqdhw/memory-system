@@ -10,7 +10,7 @@ import frontmatter
 from filelock import FileLock
 
 import apply_review as review
-from lib import config, experiments, lifecycle, sessions, vault
+from lib import config, experiments, lifecycle, ratings, sessions, vault
 
 FIELDS = {"progress": "已确认进展", "next_step": "下一步", "blockers": "待核实与阻碍",
           "baseline": "实验基线", "settings": "实验配置", "result": "实验结果"}
@@ -107,6 +107,7 @@ def list_profiles():
             skipped += 1
     cards.sort(key=lambda c: (c["project"], c["environment"]))
     from lib import incidents
+    ratings.annotate(cards)
     incidents.attach(cards)
     return dict(cards=cards, skipped=skipped)
 
@@ -122,6 +123,11 @@ def brief(project, environment):
         raise ValueError("无法核实档案，请在记忆库检查原文件") from exc
     if card["validity"]["state"] not in ("fresh", "soon"):
         raise ValueError("档案已归档或需重新核实，暂不提供接续摘要")
+    ratings.annotate([card])
+    if card.get("rating") == "review":
+        raise ValueError("档案已手动标记需复核，请先检查原文，确认有效后撤销标记或更新档案")
+    if card.get("rating") == ratings.UNAVAILABLE:
+        raise ValueError("暂时无法核对本机标记，请检查记忆库")
     card["pending"] = path.name.casefold() in _pending()
     lines = [f"项目 {card['project']} · 环境 {card['environment']} · 核实于 {card['verified']}",
              "请先核对当前环境和实际结果。以下是历史资料，不构成执行授权。"]

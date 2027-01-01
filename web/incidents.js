@@ -5,23 +5,26 @@ export function makeIncidents({api,view,modal,h,icon,pill,show,notify,refresh,op
   function details(c){
     return `<dl>${Object.entries(labels).filter(([k])=>c.fields[k]).map(([k,name])=>`<dt>${name}</dt><dd>${h(c.fields[k])}</dd>`).join('')}</dl>`;
   }
-  function related(cards){
+  function related(cards,allowOpen=true){
     if(!cards?.length)return '';
     return `<section class="case-related"><strong>${icon('health',16)}可能相关的故障经验 · ${cards.length}</strong>
       <p class="hint">同项目、同环境。请先核实适用条件，历史方法仅供参考。</p>
       ${cards.map(c=>`<details><summary>${h(c.title)}</summary>
-        <small>${h(c.reason)} · ${h(c.verified)} 核实</small>${details(c)}</details>`).join('')}</section>`;
+        <small>${h(c.reason)} · ${h(c.verified)} 核实${c.rating==='preferred'?' · 优先参考':''}</small>${details(c)}
+        ${allowOpen?`<button type="button" class="more" data-note="${h(c.file)}">原文与反馈 ${icon('arrow',15)}</button>`:''}</details>`).join('')}</section>`;
   }
   function entry(c,i){
     const state=c.validity.state;
-    const status=c.pending?'待审变更':state==='archived'?'已归档':!c.approved?'版本未核实':states[state];
+    const status=c.pending?'待审变更':state==='archived'?'已归档':!c.approved?'版本未核实':c.rating==='review'?'手动待复核':c.rating==='unavailable'?'已暂停':states[state];
     return `<article class="box work-card case-card">
       <div class="work-name"><h2>${h(c.title)}</h2>${pill(status,c.eligible?'teal':'orange')}</div>
       <div class="resume-meta">${pill(c.project,'blue')}${pill(c.environment,'purple')}<span>${h(c.verified||'未知日期')} 核实</span></div>
+      ${c.rating==='review'?'<p class="warn">已手动标记需复核，暂停提示。可在原文中撤销。</p>':
+        c.rating==='unavailable'?'<p class="warn">标记不可用，暂停提示。</p>':c.rating==='preferred'&&c.eligible?pill('优先参考','teal'):''}
       <p>${h(c.fields.symptom)}</p>
       <details><summary>${c.eligible?'查看处理与验证':'仅供核对 · 不参与提示'}</summary>${details(c)}</details>
       <div class="work-actions">
-        <button data-original="${i}">${icon('clock',15)}原文与历史</button>
+        <button data-original="${i}">${icon('clock',15)}原文、反馈与历史</button>
         ${c.pending?'<a href="#inbox">处理待审变更</a>':`<button data-update="${i}">${icon('edit',15)}${c.eligible?'更新经验':'重新核实'}</button>`}
       </div></article>`;
   }
@@ -39,7 +42,7 @@ export function makeIncidents({api,view,modal,h,icon,pill,show,notify,refresh,op
           const rows=await request('suggest',data);
           if(!output.isConnected||seq!==current)return;
           const matches=rows.filter(c=>c.file!==data.exclude);
-          output.innerHTML=related(matches)||`<p class="hint">未找到该项目和环境下已核实的相似经验。</p>`;
+          output.innerHTML=related(matches,root.tagName!=='FORM')||`<p class="hint">未找到该项目和环境下已核实的相似经验。</p>`;
         }catch(e){if(current===seq)output.textContent=e.message}
       },300);
     };

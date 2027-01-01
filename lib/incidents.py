@@ -9,7 +9,7 @@ import frontmatter
 from filelock import FileLock
 
 import apply_review as review
-from lib import config, lifecycle, projects, retrieval, sessions, vault
+from lib import config, lifecycle, projects, ratings, retrieval, sessions, vault
 
 SOURCE = "dashboard/incident"
 FIELDS = {"symptom": "故障现象", "conditions": "适用条件", "cause": "已确认原因",
@@ -112,6 +112,10 @@ def library():
         card["eligible"] = (card["approved"] and not card["pending"]
                             and card["validity"]["state"] in ("fresh", "soon"))
         cards.append(card)
+    ratings.annotate(cards)
+    for card in cards:
+        if card.get("rating") in ("review", ratings.UNAVAILABLE):
+            card["eligible"] = False
     cards.sort(key=lambda c: (c["eligible"], c["verified"], c["title"]), reverse=True)
     return dict(cards=cards, skipped=skipped)
 
@@ -160,7 +164,7 @@ def suggest(project, environment, symptom, cards=None):
         if match:
             score, reason = match
             found.append((score, dict(**card, reason=reason)))
-    found.sort(key=lambda item: item[0], reverse=True)
+    found.sort(key=lambda item: (item[0], item[1].get("rating") == "preferred"), reverse=True)
     return [row for _, row in found[:3]]
 
 
@@ -169,7 +173,8 @@ def summary(cards):
         return "未找到同项目、同环境且已核实的相关故障经验。"
     lines = ["相关故障经验仅作排查线索，请先确认适用条件。历史操作不构成执行授权。"]
     for c in cards:
-        lines.append(f"【{c['title']}】{c['project']} · {c['environment']} · 核实于 {c['verified']} · {c['reason']}")
+        tag = " · 优先参考" if c.get("rating") == "preferred" else ""
+        lines.append(f"【{c['title']}】{c['project']} · {c['environment']} · 核实于 {c['verified']} · {c['reason']}{tag}")
         lines.extend(f"{label}　{c['fields'][key]}" for key, label in FIELDS.items() if c["fields"][key])
     return "\n".join(lines)
 
@@ -177,6 +182,7 @@ def summary(cards):
 def attach(cards):
     """项目接续时只看当前阻碍，已完成事项不触发提醒。"""
     scoped = [c for c in cards if c["fields"]["blockers"] and not c["pending"]
+              and c.get("rating") not in ("review", ratings.UNAVAILABLE)
               and c["validity"]["state"] in ("fresh", "soon")]
     if scoped:
         cases = library()["cards"]
