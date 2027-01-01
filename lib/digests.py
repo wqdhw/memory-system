@@ -122,6 +122,12 @@ def worker():
             failed = True
         else:
             failed = False
+        from lib import quality
+        try:
+            quality.snapshot()
+            quality.failed = False
+        except Exception:
+            quality.failed = True
         pause.wait(900)
 
 

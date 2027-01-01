@@ -128,5 +128,25 @@ export function organizer({api,h,pill,notify,show,sessions,projects,panel,alive,
       await render();
     }catch(e){fail(node,e)}
   }
-  return [['项目识别',suggest],['助手交接',handover],['记忆分层',layers],['工作偏好',preferences]];
+  async function quality(){
+    const node=panel('质量检查');
+    try{
+      const {summary:s,findings,trend,failed}=await request('quality');
+      if(!alive(node))return;
+      const search=s.search;
+      const dots=[...trend,{date:s.date,total:findings.length}],max=Math.max(1,...dots.map(d=>d.total));
+      node.innerHTML=`<div class="resume-meta">${pill(s.notes+' 条记忆','teal')} ${s.ready} 个项目可接续 · ${s.held} 个暂缓</div>
+        <h3>待核对 · ${findings.length} 项</h3>
+        <div class="quality-history">${dots.map(d=>`<div><b>${d.total}</b>
+          <i style="height:${Math.max(2,42*d.total/max)}px"></i><small>${h(d.date.slice(5))}</small></div>`).join('')}</div>
+        <p class="hint">今天为实时检查结果，之前为当日首次检查的记录。${failed?'最近一次自动检查失败，请检查报告目录。':''}</p>
+        <p class="hint">${!search.available?'检索统计暂不可用':!search.requests?'近 7 天暂无可用的网页或命令行检索记录。':
+        `近 7 天共 ${search.requests} 次检索 · ${search.empty} 次无结果 · ${search.irrelevant} 次不相关反馈`}</p>
+        ${findings.map(f=>`<article class="day-thread">${pill(f.kind,'orange')}<p class="journal-line">${h(f.why)}</p>
+          <div class="work-actions">${f.targets.map(t=>`<button data-quality="${h(t.file)}">${h(t.title)}</button>`).join('')}</div></article>`).join('')||
+          '<p class="empty">本次检查未发现需要处理的项目。</p>'}`;
+      node.querySelectorAll('[data-quality]').forEach(b=>b.onclick=()=>projects.openNote(b.dataset.quality));
+    }catch(e){fail(node,e)}
+  }
+  return [['质量检查',quality],['项目识别',suggest],['助手交接',handover],['记忆分层',layers],['工作偏好',preferences]];
 }

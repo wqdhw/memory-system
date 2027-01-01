@@ -312,6 +312,24 @@ class DailyTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             ctx.shared("opencode", key)
 
+    def test_quality_and_weekly_counts_exclude_text(self):
+        from lib import quality
+        self.add()
+        for k in ("alpha","beta"):
+            (self.mem/f"{k}.md").write_text(f"# {k}\n这是一段待核对的完全相同的测试正文和双链 [[不存在的条目]]",encoding="utf8")
+        findings = quality.report()["summary"]["counts"]
+        self.assertEqual(findings["内容重复"], 1)
+        self.assertEqual(findings["链接待核实"], 2)
+        self.assertEqual(findings["未解决阻碍"], 1)
+        quality.snapshot()
+        with patch.object(vault, "write_json") as save:
+            quality.snapshot()
+            save.assert_not_called()
+        content = next(config.reports_dir().glob("quality-*.json")).read_text("utf8")
+        for secret in ("预约服务","alpha","测试正文","不存在的条目"):
+            self.assertNotIn(secret,content)
+        self.assertFalse(projects._pending())
+
     def test_local_day_precedes_dedup_and_thread_filter(self):
         self.write("重新检查导出任务", days=1, minute=719)
         self.write("重新检查导出任务", minute=-720)

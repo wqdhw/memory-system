@@ -62,6 +62,9 @@ def suggest():
 
 
 def handle(data):
+    if data.get("action")=="quality":
+        from lib import quality
+        return quality.report()
     if data.get("action") in ("peers", "handover"):
         from work_context import bridge
         return bridge(data)
