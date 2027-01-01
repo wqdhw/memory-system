@@ -1,15 +1,20 @@
+import {makeExperiments} from './experiments.js';
+
 export function makeProjects({api,view,modal,h,icon,pill,show,notify,refresh,openNote,proposal}){
   const labels={progress:'已确认进展',next_step:'下一步',blockers:'待核实与阻碍',baseline:'实验基线',settings:'实验配置',result:'实验结果'};
   const states={fresh:'有效',soon:'即将到期',expired:'已过期',unknown:'需核实',future:'日期异常',archived:'已归档'};
   const valid=c=>['fresh','soon'].includes(c.validity.state);
   const request=(action,data={})=>api('projects',{...data,action});
+  const experiments=makeExperiments({request,modal,h,icon,pill,show,notify});
   function tabs(active){
     return `<div class="work-head">
       <nav class="work-tabs" aria-label="工作接续">
         <a href="#sessions" ${active?'':'aria-current="page"'}>${icon('sessions',16)}近期会话</a>
         <a href="#projects" ${active?'aria-current="page"':''}>${icon('project',16)}项目档案</a>
       </nav>
-      ${active?`<button class="primary" data-create>${icon('plus',16)}新建档案</button>`:''}</div>`;
+      ${active?`<div class="exp-buttons">
+        <button class="exp-preview" data-trial>${icon('observe',16)}指标试算</button>
+        <button class="primary" data-create>${icon('plus',16)}新建档案</button></div>`:''}</div>`;
   }
   function renderCard(c,index){
     const fields=Object.entries(labels).filter(([k])=>c.fields[k]);
@@ -23,7 +28,10 @@ export function makeProjects({api,view,modal,h,icon,pill,show,notify,refresh,ope
         ${c.pending?'<a class="more" href="#inbox">待审变更</a>':''}
       </div>
       ${valid(c)?`<dl>${lines}</dl>`:`<details><summary>仅供核对 · 查看历史进展</summary><dl>${lines}</dl></details>`}
+      ${c.experiment&&valid(c)?`<div class="exp-summary"><b>${c.experiment.metrics.length} 项实测</b>
+        ${c.experiment.metrics.map(m=>`<span>${h(m.name)}　${h(m.value)} ${h(m.unit)}</span>`).join('')}</div>`:''}
       <div class="work-actions">
+        ${c.experiment&&valid(c)?`<button data-comparison="${index}">${icon('observe',15)}实验对比</button>`:''}
         <button data-open="${index}">${icon('clock',15)}原文与历史</button>
         ${c.pending?'':`<button data-update="${index}">${icon('edit',15)}${valid(c)?'更新进展':'重新核实'}</button>`}
         ${valid(c)?`<button data-brief="${index}">${icon('copy',15)}复制接续摘要</button>`:''}
@@ -45,13 +53,15 @@ export function makeProjects({api,view,modal,h,icon,pill,show,notify,refresh,ope
         ${cards.length?`<div class="resume-grid">${cards.map(renderCard).join('')}</div>`:
           `<div class="box work-empty">${icon('project',32)}<h2>还没有已批准的项目档案</h2>
            <p>新建一份档案，或从近期会话选择一条摘录作为核对依据。</p>
-           <p>例如，同一个预约项目可以分别记录测试环境的验证结果和生产环境的下一步。</p>
+           <p>也可以先用「指标试算」比较基线和实测值，无需保存档案。</p>
            <div><a href="#sessions">查看近期会话 ${icon('arrow',15)}</a><a href="#inbox">查看待审提议 ${icon('arrow',15)}</a></div></div>`}`;
       view.replaceChildren(root);
       root.onclick=async e=>{
         const b=e.target.closest('button');
         if(!b)return;
         const d=b.dataset;
+        if('trial' in d)experiments.trial();
+        if('comparison' in d)experiments.history(cards[d.comparison]);
         if('create' in d)edit(null);
         if('update' in d)edit(cards[d.update]);
         if('open' in d)openNote(cards[d.open].file);
@@ -92,7 +102,7 @@ export function makeProjects({api,view,modal,h,icon,pill,show,notify,refresh,ope
       <input name="${key}" required maxlength="60" placeholder="${placeholder}" value="${h(c?.[key])}" ${c?'readonly':''}></label>`;
     const area=(key,placeholder,required=false)=>`<label>${labels[key]}${required?'':'（选填）'}
       <textarea name="${key}" rows="2" maxlength="2000" placeholder="${placeholder}" ${required?'required':''}>${h(c?.fields[key])}</textarea></label>`;
-    const hasExperiment=['baseline','settings','result'].some(k=>c?.fields[k]);
+    const hasExperiment=c?.experiment||['baseline','settings','result'].some(k=>c?.fields[k]);
     show(c?'更新项目档案':'新建项目档案',`<form id="entry" class="work-form">
       <div class="dialog-body">
         ${draft?`<div class="resume-proof"><strong>会话摘录 · ${h(draft.item.time)}</strong>
@@ -105,17 +115,20 @@ export function makeProjects({api,view,modal,h,icon,pill,show,notify,refresh,ope
         <details ${hasExperiment?'open':''}><summary>实验记录（选填）</summary>
           ${area('baseline','对照版本、样本和原始指标')}
           ${area('settings','版本、参数、资源规模和测试方法')}
-          ${area('result','实际结果、单位及与基线的差异')}</details>
+          ${area('result','实验现象、误差和待验证的解释')}
+          <div data-editor></div></details>
         <label class="work-confirm"><input type="checkbox" name="confirmed" required>我已核对项目、环境和所填内容</label>
         <p class="hint">请使用环境别名，不要填写凭据。批准后保存为本地快照，跳过周度模型整理。</p>
       </div>
       <footer><button type="button" data-do="close">取消</button><button class="primary" type="submit">提交审批</button></footer>
     </form>`,'wide');
     const form=modal.querySelector('form');
+    const metrics=experiments.editor(form.querySelector('[data-editor]'),c?.experiment);
     form.onsubmit=async e=>{
       e.preventDefault();
       const data=Object.fromEntries(new FormData(form));
       data.confirmed=form.elements.confirmed.checked;
+      data.experiment=metrics.read();
       if(c)data.version=c.version;
       if(draft)Object.assign(data,{session_source:draft.source,session_ref:draft.item.ref});
       const button=form.querySelector('[type="submit"]');

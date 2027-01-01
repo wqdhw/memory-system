@@ -306,3 +306,41 @@ textarea{resize:vertical}
   .work-pair{grid-template-columns:minmax(0,1fr);gap:0}
   .work-card,.work-info{padding:16px}
 }
+
+/* 实验指标 */
+.exp-buttons,.exp-top,.exp-score,.exp-summary{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.exp-preview{padding:8px 13px;border:1px solid var(--line);border-radius:9px;background:var(--panel);color:var(--accent);font-weight:550;font-size:13px}
+.exp-preview:hover{border-color:var(--accent);background:var(--wash)}
+.exp-edit{background:var(--bg);padding:16px;border-radius:13px;margin:12px 0;border:1px solid var(--line)}
+.exp-top{margin-bottom:12px}
+.exp-top strong{margin-right:auto}
+.exp-top button{font-size:13px;color:var(--accent)}
+.exp-edit label,.exp-history label{font-size:13px;margin-bottom:6px;gap:5px;min-width:0;display:flex;flex-direction:column}
+.exp-edit input,.exp-edit select,.exp-history select{min-width:0;width:100%;padding:8px;font-size:14px}
+.exp-line{display:grid;grid-template-columns:1.6fr .85fr 1.26fr 1fr 1fr 30px;gap:8px;align-items:end;margin-block:14px}
+.exp-line .iconbtn{margin-bottom:8px}
+.exp-line .iconbtn:hover{color:var(--red)}
+.exp-score{margin:18px 0 10px;gap:7px}
+.exp-table{overflow-x:auto;border:1px solid var(--line);border-radius:11px;background:var(--panel);margin-bottom:10px}
+.exp-table table{border-collapse:collapse;width:100%;font-size:13px;text-align:left;font-variant-numeric:tabular-nums}
+.exp-table th,.exp-table td{padding:11px 10px;vertical-align:middle;min-width:86px;max-width:220px;overflow-wrap:anywhere}
+.exp-table thead th{background:var(--lite);color:var(--gray);font-size:12px}
+.exp-table tbody tr+tr{border-top:1px solid var(--line)}
+.exp-table small{font-size:12px}
+.exp-table th small,.exp-table td small:last-child:not(:only-child){display:block;font-weight:400;margin-top:2px}
+.exp-table td:nth-child(4){min-width:124px}
+.exp-summary{margin:14px 0 0;font-size:12px;overflow-wrap:anywhere;color:var(--gray)}
+.exp-summary b{color:var(--accent)}
+.exp-summary span{padding:4px 8px;border-radius:7px;background:var(--lite)}
+.exp-history h3{margin-top:0}
+.exp-history label{margin:18px 0 12px}
+.exp-notes{margin-top:16px}
+.exp-notes td{white-space:pre-wrap;vertical-align:top}
+.exp-notes th:first-child{width:92px}
+.exp-edit [data-output]{scroll-margin:80px 0}
+@media(max-width:700px){
+  .exp-line{grid-template-columns:1.1fr 1fr 1fr;gap:5px 8px;border-top:1px solid var(--line);padding-top:12px}
+  .exp-line select{padding-inline:4px}.exp-line .iconbtn{justify-self:end}
+  .exp-edit{padding:12px}
+  .exp-buttons{gap:7px}
+}

@@ -10,7 +10,7 @@ import frontmatter
 from filelock import FileLock
 
 import apply_review as review
-from lib import config, lifecycle, sessions, vault
+from lib import config, experiments, lifecycle, sessions, vault
 
 FIELDS = {"progress": "已确认进展", "next_step": "下一步", "blockers": "待核实与阻碍",
           "baseline": "实验基线", "settings": "实验配置", "result": "实验结果"}
@@ -75,7 +75,8 @@ def _parse(path, raw):
         validity["state"] = "archived"
     return dict(file=path.name, project=project, environment=env, fields=values,
                 verified=str(meta.get("last_verified") or ""), version=vault.digest(raw),
-                validity=validity)
+                validity=validity,
+                experiment=experiments.validate(meta["experiment"]) if "experiment" in meta else None)
 
 
 def _pending():
@@ -127,6 +128,8 @@ def brief(project, environment):
     for key, label in FIELDS.items():
         if card["fields"][key]:
             lines.append(f"【{label}】\n{card['fields'][key]}")
+    if card["experiment"]:
+        lines.append("【实验指标 · 基线 → 实测】\n" + experiments.summary(experiments.compare(card["experiment"])))
     return dict(**card, text="\n\n".join(lines))
 
 
@@ -173,6 +176,11 @@ def propose(data):
         post.metadata.update(work_profile=1, project=project, environment=env, type="project",
                              status="volatile", local_only=True, last_verified=today, updated=today,
                              description=values["progress"].splitlines()[0][:160])
+        if "experiment" in data:
+            if data["experiment"] is None:
+                post.metadata.pop("experiment", None)
+            else:
+                post.metadata["experiment"] = experiments.validate(data["experiment"])
         content = frontmatter.dumps(post, sort_keys=False)
         if base and content.encode() == raw:
             raise ValueError("档案内容和核实日期均未变化")
@@ -184,3 +192,57 @@ def propose(data):
         folder = config.inbox_dir("updates" if base else "new-notes")
         vault.write_json(folder / f"{pid}.json", proposal)
     return dict(id=pid, message="档案已送审，批准后生效")
+
+
+def experiment_report(project, environment, version=None, reference=""):
+    """仅允许同一目标档案的已批准快照作为对照，排除其他项目、备份和待审内容。"""
+    card = brief(project, environment)
+    if version is not None and card["version"] != version:
+        raise ValueError("当前档案已变化，请刷新后再对比")
+    if not card["experiment"]:
+        raise ValueError("当前档案还没有结构化实验指标")
+    path = vault.note_path(card["file"])
+    runs, seen, selected = [], {card["version"]}, None
+    for _, proposal in review.all_proposals():
+        if (proposal.get("source") != SOURCE or proposal.get("status") != "applied"
+                or proposal.get("kind") not in ("new", "update")
+                or len(proposal.get("target_files") or []) != 1 or not lifecycle._belongs(proposal, path)):
+            continue
+        try:
+            raw = proposal["proposed_content"].encode("utf8")
+            key = vault.digest(raw)
+            if key in seen:
+                continue
+            original = _parse(path, raw)
+        except Exception:
+            continue
+        if not original["experiment"]:
+            continue
+        seen.add(key)
+        stamp = str(proposal.get("applied_at") or proposal.get("created_at") or "")
+        runs.append(dict(key=key, time=stamp, label=original["fields"]["settings"][:64],
+                         protocol=original["experiment"]["protocol"]))
+        if key == reference:
+            selected = original
+    if reference and selected is None:
+        raise ValueError("对照版本不可用，请重新选择已批准的同环境记录")
+    runs.sort(key=lambda r: (r["time"], r["key"]), reverse=True)
+    report = experiments.compare(card["experiment"], selected["experiment"] if selected else None)
+    name = f"{card['project']} · {card['environment']}"
+    label = f"历史版本 {reference[:8]} → 当前版本" if selected else "填写的基线 → 当前实测"
+    lines = [name + " · " + label]
+    if card["pending"]:
+        lines.append("有待审变更，未计入本次比较。")
+    notes = {}
+    for field in ("baseline", "settings", "result"):
+        now = card["fields"][field]
+        old = selected["fields"][field] if selected else ""
+        if old or now:
+            notes[field] = dict(current=now, previous=old)
+            if old:
+                lines.append(f"对照{FIELDS[field]}　{old}")
+            if now:
+                lines.append(f"当前{FIELDS[field]}　{now}")
+    lines.append(experiments.summary(report))
+    return dict(**report, runs=runs, reference=reference, notes=notes,
+                pending=card["pending"], version=card["version"], text="\n".join(lines))

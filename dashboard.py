@@ -17,7 +17,7 @@ import frontmatter
 from filelock import FileLock
 
 import apply_review as review
-from lib import config, vault, monitor, index_health, semantic, hybrid, benchmark, lifecycle, sessions, projects
+from lib import config, vault, monitor, index_health, semantic, hybrid, benchmark, lifecycle, sessions, projects, experiments
 from lib.retrieval import identifiers
 from lib.catalog import heading, load_memories, search
 
@@ -220,6 +220,13 @@ class Handler(BaseHTTPRequestHandler):
                     return self.send_data(projects.list_profiles())
                 if action == "propose":
                     return self.send_data(projects.propose(data))
+                if action == "calculate":
+                    return self.send_data(experiments.compare(data.get("experiment")))
+                if action == "experiments":
+                    if not isinstance(data.get("version"), str) or not isinstance(data.get("reference", ""), str):
+                        raise ValueError("请刷新项目档案")
+                    return self.send_data(projects.experiment_report(data.get("project"), data.get("environment"),
+                                                                      data["version"], data.get("reference", "")))
                 if action == "brief":
                     return self.send_data(projects.brief(data.get("project"), data.get("environment")))
                 raise ValueError("未知档案操作")
@@ -264,7 +271,8 @@ class Handler(BaseHTTPRequestHandler):
                 finally:
                     HEALTH_LOCK.release()
         else:
-            files = {"/projects.js": ("projects.js", "text/javascript"),
+            files = {"/experiments.js": ("experiments.js", "text/javascript"),
+                     "/projects.js": ("projects.js", "text/javascript"),
                      "/sessions.js": ("sessions.js", "text/javascript"),
                      "/lifecycle.js": ("lifecycle.js", "text/javascript"), "/": ("index.html", "text/html"), "/style.css": ("style.css", "text/css"),
                      "/app.js": ("app.js", "text/javascript"), "/graph.js": ("graph.js", "text/javascript"),

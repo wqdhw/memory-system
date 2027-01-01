@@ -14,7 +14,7 @@ import frontmatter
 import apply_review as review
 import harvest
 import recall
-from lib import config, lifecycle, projects, sessions
+from lib import config, experiments, lifecycle, projects, sessions
 
 
 class Projects(unittest.TestCase):
@@ -176,3 +176,120 @@ class Projects(unittest.TestCase):
         with (patch("sys.argv", ["recall.py", "--project", "图书馆"]),
               contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit)):
             recall.main()
+
+    @staticmethod
+    def metric(name="延迟", value="80", baseline="100", direction="lower", unit="ms"):
+        return dict(name=name, value=value, baseline=baseline, unit=unit, direction=direction)
+
+    def experiment(self, *rows, protocol="基准集 A"):
+        return dict(protocol=protocol, metrics=list(rows) or [self.metric()])
+
+    def test_measurements_percentage_and_direction(self):
+        exp = self.experiment(self.metric(), self.metric("吞吐量", "80", "100", "higher", "条/秒"),
+                              self.metric("命中率", "94.7", "95.2", "higher", "％"),
+                              self.metric("费用", "0.30", "0.3"))
+        result = experiments.compare(exp)
+        first, second, pct, same = result["rows"]
+        self.assertEqual((first["delta"], first["relative"], first["status"]), ("-20", "-20%", "better"))
+        self.assertEqual(second["status"], "worse")
+        self.assertEqual((pct["delta"], pct["delta_unit"], pct["relative"]), ("-0.5", "个百分点", "-0.53%"))
+        self.assertEqual(same["status"], "equal")
+        self.assertEqual(result["counts"], dict(better=1, worse=2, equal=1, skipped=0))
+        self.assertEqual(list(self.notes.iterdir()), [])
+        self.assertFalse((self.root / "inbox").exists())
+
+    def test_no_divide_by_zero_or_false_rounding(self):
+        exp = self.experiment(self.metric("A", "-1", "0"), self.metric("B", "0", "-1"),
+                              self.metric("C", "0", ""), self.metric("D", "1.000000000001", "1"))
+        a, b, c, d = experiments.compare(exp)["rows"]
+        self.assertIsNone(a["relative"])
+        self.assertIsNone(b["relative"])
+        self.assertEqual(c["status"], "skipped")
+        self.assertEqual(d["delta"], "+0.000000000001")
+        self.assertEqual(d["relative"], "增幅不足 0.01%")
+
+    def test_mismatches_new_and_removed_do_not_fall_back(self):
+        exp = self.experiment(self.metric("A"), self.metric("B"), self.metric("C"))
+        old = self.experiment(self.metric("B", direction="higher"), self.metric("A", unit="s"), self.metric("D"))
+        r = experiments.compare(exp, old)
+        self.assertEqual([i["reason"] for i in r["rows"]], ["单位不同", "优化方向不同", "旧版无此指标", "本次无此指标"])
+        self.assertEqual(r["counts"]["skipped"], 4)
+        mismatch = experiments.compare(exp, {**exp, "protocol": "基准集 B"})
+        self.assertTrue(all(m["reason"] == "测试条件不同" for m in mismatch["rows"]))
+
+    def test_validation_does_not_persist_malformed_experiments(self):
+        for experiment in (self.experiment(self.metric(value="NaN")), self.experiment(self.metric(value="1e5")),
+                           self.experiment(self.metric(unit="")), self.experiment(self.metric(direction="")),
+                           self.experiment(self.metric(value=True)), self.experiment(self.metric(baseline="1ms")),
+                           self.experiment(self.metric(), self.metric()), self.experiment(protocol=" "),
+                           self.experiment(*(self.metric(str(i)) for i in range(11)))):
+            with self.assertRaises(ValueError):
+                self.pending(experiment=experiment)
+        self.assertEqual(list(review.all_proposals()), [])
+
+    def test_previous_approved_experiment_vs_explicit_baseline(self):
+        self.approve(self.pending(experiment=self.experiment(), settings="配置 1"))
+        original = projects.brief("图书馆", "A")
+        self.assertIn("相对变化 -20%", original["text"])
+        update = self.pending(experiment=self.experiment(self.metric(value="90")), settings="配置 2",
+                              version=original["version"])
+        pending = projects.experiment_report("图书馆", "A")
+        self.assertTrue(pending["pending"])
+        self.assertEqual(pending["runs"], [])
+        self.assertEqual(pending["rows"][0]["value"], "80")
+        self.approve(update)
+        direct = projects.experiment_report("图书馆", "A")
+        self.assertEqual(direct["rows"][0]["status"], "better")
+        self.assertEqual(direct["runs"][0]["key"], original["version"])
+        against = projects.experiment_report("图书馆", "A", reference=original["version"])
+        self.assertEqual(against["rows"][0]["status"], "worse")
+        self.assertEqual(against["rows"][0]["relative"], "+12.5%")
+        self.assertEqual(against["notes"]["settings"], dict(previous="配置 1", current="配置 2"))
+        self.assertEqual(harvest.load_existing_memories(), [])
+        with self.assertRaises(ValueError):
+            projects.experiment_report("图书馆", "A", version=original["version"])
+
+    def test_profiles_cannot_compare_across_scopes_or_rejected_changes(self):
+        self.approve(self.pending(experiment=self.experiment()))
+        self.approve(self.pending(experiment=self.experiment(), environment="其他"))
+        key = projects.brief("图书馆", "其他")["version"]
+        with self.assertRaises(ValueError):
+            projects.experiment_report("图书馆", "A", reference=key)
+        c = projects.brief("图书馆", "A")
+        p = self.pending(experiment=self.experiment(self.metric(value="20")), version=c["version"])
+        review.decide(p["id"], "reject", review.preview(p)["version"])
+        self.assertEqual(projects.experiment_report("图书馆", "A")["runs"], [])
+        post = frontmatter.load(self.file)
+        post["status"] = "archived"
+        self.file.write_text(frontmatter.dumps(post), encoding="utf8")
+        with self.assertRaises(ValueError):
+            projects.experiment_report("图书馆", "A")
+
+    def test_old_client_preserves_metrics_and_explicit_removal(self):
+        self.approve(self.pending(result="非结构化文字结果"))
+        c = projects.brief("图书馆", "A")
+        self.assertIsNone(c["experiment"])
+        with self.assertRaises(ValueError):
+            projects.experiment_report("图书馆", "A")
+        self.approve(self.pending(version=c["version"], experiment=self.experiment()))
+        c = projects.brief("图书馆", "A")
+        self.approve(self.pending(version=c["version"], progress="旧版更新"))
+        c = projects.brief("图书馆", "A")
+        self.assertEqual(c["experiment"], self.experiment())
+        self.approve(self.pending(version=c["version"], experiment=None))
+        self.assertIsNone(projects.brief("图书馆", "A")["experiment"])
+
+    def test_experiment_cli_uses_exact_scope_and_checked_reference(self):
+        self.approve(self.pending(experiment=self.experiment()))
+        key = projects.brief("图书馆", "A")["version"]
+        self.approve(self.pending(version=key, experiment=self.experiment(self.metric(value="90"))))
+        cmd = ["recall.py", "--project", "图书馆", "--env", "A", "--experiments"]
+        for suffix, expected in (([], "改善"), ([key[:12]], "退步")):
+            out = io.StringIO()
+            with patch("sys.argv", cmd+suffix), contextlib.redirect_stdout(out):
+                recall.main()
+            self.assertIn(expected, out.getvalue())
+            self.assertIn(key[:12], out.getvalue())
+        for args in (["recall.py", "--experiments"], cmd+[key[:5]], cmd+["bad00000"]):
+            with (patch("sys.argv", args), contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit)):
+                recall.main()
