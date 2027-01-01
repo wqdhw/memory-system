@@ -74,6 +74,34 @@ class DailyTest(unittest.TestCase):
             run.return_value.stdout = b"ac82bec\t2026-12-17\tsecret example\n"
             self.assertEqual(ctx.repository(self.root)[0]["title"], "")
 
+    def test_cross_source_day_groups_and_scope(self):
+        from lib import journal
+        self.add()
+        self.source["enabled"] = True
+        self.cfg["harvest"]["sources"]["zcode_db"] = self.source
+        def records(src, *args):
+            for day, text in [(1,"预约服务 测试区 复查"),(2,"预约服务 生产区 复查")]:
+                yield "shared", dict(time=str(self.today-dt.timedelta(days=day))+" 08:00", text=text,
+                                     ts=100-day, ref="a"*64)
+        with patch.object(sessions, "_entries", side_effect=records):
+            data = journal.timeline(dict(q="预约服务 复查"))
+            self.assertEqual((data["total"], data["sources"]), (4, 2))
+            self.assertEqual(len({r["thread"] for r in data["events"]}), 2)
+            target = data["profiles"][0]["file"]
+            scoped = journal.timeline(dict(file=target))
+            self.assertEqual([r["kind"] for r in scoped["events"]], ["approved","hint","hint"])
+            self.assertNotIn("生产区", str(scoped))
+            self.assertEqual(journal.timeline(dict(q="无关内容"))["total"], 0)
+            with self.assertRaises(ValueError):
+                journal.timeline(dict(file="unknown"))
+
+    def test_timeline_partial_results(self):
+        from lib import journal
+        with patch.object(sessions, "_entries", side_effect=OSError):
+            self.assertEqual(journal.timeline({})["issues"], ["Codex"])
+        with self.assertRaises(ValueError):
+            journal.timeline(dict(page=False))
+
     def test_local_day_precedes_dedup_and_thread_filter(self):
         self.write("重新检查导出任务", days=1, minute=719)
         self.write("重新检查导出任务", minute=-720)

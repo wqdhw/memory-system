@@ -470,3 +470,14 @@ textarea{resize:vertical}
  .draft-toolbar>div{flex-basis:100%}
  .draft-toolbar .primary{margin-left:auto}
 }
+
+.journal-bar{display:flex;align-items:center;flex-wrap:wrap;gap:7px;padding:10px 14px;margin:12px 0}
+.journal-bar button,.journal-panel .more{border-radius:8px;color:var(--accent);font-weight:600;padding:7px 12px;background:var(--lite);font-size:13px}
+.journal-bar button:hover,.journal-panel .more:hover{background:var(--wash)}
+.journal-search{display:flex;gap:9px;flex-wrap:wrap;margin-bottom:12px}
+.journal-search :is(input,select){padding:9px 12px;border-radius:9px;background:var(--panel);color:var(--ink);border:1px solid var(--line);min-width:0;max-width:100%;font:inherit}
+.journal-search input{flex:1 1 190px}
+.journal-line{display:block;font-size:14px;line-height:1.65;white-space:pre-wrap;margin-top:6px;overflow-wrap:anywhere}
+.journal-panel .day-thread{display:block;width:100%;padding:14px 4px;border-top:1px solid var(--line)}
+.journal-panel article.day-thread{cursor:default}
+.journal-panel .resume-meta{flex-wrap:wrap}

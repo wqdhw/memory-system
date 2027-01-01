@@ -21,7 +21,7 @@ from filelock import FileLock
 import apply_review as review
 import work_context
 from lib import config, vault, monitor, index_health, semantic, hybrid, benchmark, lifecycle, sessions, projects, experiments, incidents
-from lib import daily, drafts, ratings
+from lib import daily, drafts, journal, ratings
 from lib.retrieval import identifiers
 from lib.catalog import heading, load_memories, search
 
@@ -231,6 +231,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send_data(dict(error="请求大小无效"), 413)
             data = json.loads(self.rfile.read(size))
             if route == "/api/daily":
+                if data.get("action") == "timeline":
+                    return self.send_data(journal.timeline(data))
                 if data.get("action") == "repository":
                     return self.send_data(dict(rows=work_context.repository(config.path("."))))
                 if data.get("action") == "board":
@@ -309,7 +311,8 @@ class Handler(BaseHTTPRequestHandler):
                 finally:
                     HEALTH_LOCK.release()
         else:
-            files = {"/drafts.js": ("drafts.js", "text/javascript"),
+            files = {"/journal.js": ("journal.js", "text/javascript"),
+                     "/drafts.js": ("drafts.js", "text/javascript"),
                      "/daily.js": ("daily.js", "text/javascript"),
                      "/incidents.js": ("incidents.js", "text/javascript"),
                      "/experiments.js": ("experiments.js", "text/javascript"),

@@ -1,4 +1,7 @@
+import {makeJournal} from './journal.js';
+
 export function makeDaily({api,view,h,pill,icon,show,notify,projects,sessions}){
+  const journal=makeJournal({api,h,pill,icon,notify,show,sessions,projects});
   let chosenDay,chosenOn;
   function dateLabel(iso){
     const d=new Date(iso+'T12:00:00');
@@ -138,8 +141,10 @@ export function makeDaily({api,view,h,pill,icon,show,notify,projects,sessions}){
         ${stats.freshness.due?`<button data-review="due">快照待核实 · ${stats.freshness.due}</button>`:''}
         <a class="more" href="#inbox">待审批 · ${stats.inbox.pending_n} ${icon('right',15)}</a>
       </div></section>
+      <div class="box journal-bar" data-journal></div>
       <div class="day-grid"><div data-board></div><section class="box day-activity" data-activity></section></div>`;
     view.replaceChildren(root);
+    journal(root.querySelector('[data-journal]'));
     const board=api('daily',{action:'board'}).then(data=>{
       if(root.isConnected)showBoard(root,data);
     }).catch(e=>{
