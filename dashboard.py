@@ -21,7 +21,7 @@ from filelock import FileLock
 import apply_review as review
 import work_context
 from lib import config, vault, monitor, index_health, semantic, hybrid, benchmark, lifecycle, sessions, projects, experiments, incidents
-from lib import backups, daily, digests, drafts, journal, organize, ratings
+from lib import backups, daily, digests, drafts, journal, layers, organize, ratings
 from lib.retrieval import identifiers
 from lib.catalog import heading, load_memories, search
 
@@ -64,7 +64,7 @@ def api_search(data):
     query = str(data["q"]).strip()[:256]
     start = time.perf_counter()
     rows, mode, warning = hybrid.run(query, data.get("mode", "lexical"))
-    rows = ratings.order(monitor.adaptive(query, rows))
+    rows = layers.prioritize(ratings.order(monitor.adaptive(query, rows)))
     elapsed = round((time.perf_counter()-start)*1000,2)
     event = monitor.track_search(rows, "web", elapsed, mode, bool(warning), query=query) if query and data.get("trace") else None
     if data.get("trace"):

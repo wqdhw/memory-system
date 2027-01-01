@@ -21,5 +21,29 @@ export function organizer({api,h,pill,notify,show,sessions,projects,panel,alive,
       });
     }catch(e){fail(node,e)}
   }
-  return [['项目识别',suggest]];
+  async function layers(){
+    const node=panel('记忆分层');
+    try{
+      const d=await request('layers');
+      if(!alive(node))return;
+      node.innerHTML=`<p class="hint">会话线索单独保留在近 30 天时间线。工作快照超过 ${d.days} 天未核实会自动降权，归档需审批，点开可核实或查看历史版本。</p>
+        ${d.skipped?`<p class="warn">${d.skipped} 个文件无法读取</p>`:''}
+        <div class="journal-search"><select aria-label="用途筛选">${['全部用途','工作','经验','长期知识','偏好'].map(t=>`<option>${t}</option>`).join('')}</select></div><div data-list></div>`;
+      const select=node.querySelector('select'),list=node.querySelector('[data-list]');
+      function render(){
+        const rows=d.rows.filter(r=>!select.selectedIndex||r.layer===select.value);
+        list.innerHTML=[1,0,2].map(t=>{
+          const group=rows.filter(r=>r.tier===t);
+          return group.length?`<h3>${['正常参考','待复核 · 降权','已归档'][t]} · ${group.length}</h3>
+            ${group.map(r=>`<button class="day-thread" data-open-layer="${h(r.file)}">
+              <span class="resume-meta">${pill(r.layer,t?'gray':'teal')} ${h(r.reason)}</span>
+              <span class="journal-line">${h(r.title)}</span></button>`).join('')}`:'';
+        }).join('')||'<p class="empty">这一层暂时没有记忆。</p>';
+        list.querySelectorAll('button').forEach(b=>b.onclick=()=>projects.openNote(b.dataset.openLayer));
+      }
+      select.onchange=render;
+      render();
+    }catch(e){fail(node,e)}
+  }
+  return [['项目识别',suggest],['记忆分层',layers]];
 }

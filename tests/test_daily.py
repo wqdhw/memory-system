@@ -245,6 +245,20 @@ class DailyTest(unittest.TestCase):
         self.assertFalse(projects._pending())
         self.assertEqual(len(daily.board()["ready"]),1)
 
+    def test_demote_without_forgetting(self):
+        from lib import layers
+        old = self.today-dt.timedelta(days=32)
+        files = ["old.md","gone.md","fresh.md"]
+        for name,status in zip(files,["volatile","archived","active"]):
+            (self.mem/name).write_text(f"---\nstatus: {status}\nlast_verified: {old}\n---\n# Example", encoding="utf8")
+        rows = [dict(file=f) for f in files]
+        self.assertEqual([r["file"] for r in layers.prioritize(rows)], ["fresh.md","old.md","gone.md"])
+        self.assertIn("过期", rows[0]["age_notice"])
+        self.assertEqual({r["tier"] for r in layers.inventory()["rows"]}, {0,1,2})
+        self.assertEqual(len(list(self.mem.iterdir())), 3)
+        self.assertEqual(layers.classify(dict(incident_profile=1), self.today,30)["layer"],"经验")
+        self.assertEqual(layers.classify(dict(type="user"), self.today,30)["layer"],"偏好")
+
     def test_local_day_precedes_dedup_and_thread_filter(self):
         self.write("重新检查导出任务", days=1, minute=719)
         self.write("重新检查导出任务", minute=-720)

@@ -62,6 +62,9 @@ def suggest():
 
 
 def handle(data):
+    if data.get("action") == "layers":
+        from lib import layers
+        return layers.inventory()
     if data.get("action") == "suggest":
         return suggest()
     raise ValueError("未知整理操作")

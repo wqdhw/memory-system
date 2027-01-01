@@ -6,7 +6,7 @@ import time
 
 from lib import monitor
 
-from lib import hybrid, ratings, semantic
+from lib import hybrid, layers, ratings, semantic
 
 
 def main():
@@ -115,7 +115,7 @@ def main():
     start = time.perf_counter()
     requested = args.mode or ("hybrid" if semantic.index_path().is_file() else "lexical")
     results, mode, warning = hybrid.run(args.query,requested)
-    results = ratings.order(monitor.adaptive(args.query, results))[:args.k]
+    results = layers.prioritize(ratings.order(monitor.adaptive(args.query, results)))[:args.k]
     if warning:
         print(warning, file=sys.stderr)
     if mode == "hybrid" and results and not any(r.get("semantic_rank") for r in results):
@@ -129,6 +129,8 @@ def main():
         for i, r in enumerate(results, 1):
             label = {"preferred": " · 优先参考", "review": " · 手动标记需复核",
                      "unavailable": " · 反馈不可用"}.get(r.get("rating"), "")
+            if r.get("age_notice"):
+                label += " · " + r["age_notice"]
             print(f"{i}. {r['file']}   {r['score']}{label}")
             print("   " + " ".join(r["snippet"].splitlines()))
         if not results:
