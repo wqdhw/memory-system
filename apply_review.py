@@ -92,6 +92,9 @@ def prepare(p):
         if p.get("source") in ("dashboard/verify", "dashboard/restore"):
             from lib.lifecycle import validate_proposal
             validate_proposal(p, path, before[path], body)
+        if p.get("source") == "dashboard/preference":
+            from lib.preferences import validate
+            validate(p, path, before[path], body)
         if p.get("source") == "dashboard/project":
             from lib.projects import validate_proposal
             validate_proposal(p, path, before[path], body)

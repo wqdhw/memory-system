@@ -484,3 +484,10 @@ textarea{resize:vertical}
 
 .journal-text{width:100%;resize:vertical;padding:14px;font:inherit;line-height:1.7;border-radius:10px;background:var(--lite);color:var(--ink);border:1px solid var(--line)}
 .journal-panel h3{margin:20px 0 8px;font-size:16px}
+
+.habit{margin:12px 0;border:1px solid var(--line);border-radius:10px;padding:13px;color:var(--ink)}
+.habit summary{cursor:pointer;font-size:14px;font-weight:600}
+.habit details,.habit form{margin-top:14px}
+.habit details summary,.habit label{font-size:13px;color:var(--gray)}
+.habit textarea{margin-bottom:9px}
+.habit .work-actions{margin-top:12px}

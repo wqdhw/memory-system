@@ -62,6 +62,9 @@ def suggest():
 
 
 def handle(data):
+    if data.get("action") in ("preferences", "preference"):
+        from lib import preferences
+        return preferences.suggestions() if data["action"]=="preferences" else preferences.propose(data)
     if data.get("action") == "layers":
         from lib import layers
         return layers.inventory()

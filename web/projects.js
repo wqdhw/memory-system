@@ -205,5 +205,5 @@ export function makeProjects({api,view,modal,h,icon,pill,show,notify,refresh,ope
       edit(card);
     }catch(e){notify(e.message)}
   }
-  return {tabs,load,fromSession,incidents,openNote,create:seed=>edit(null,null,seed),updateDaily};
+  return {tabs,load,fromSession,incidents,openNote,reviewChange:async id=>{await refresh();await proposal(id)},create:seed=>edit(null,null,seed),updateDaily};
 }

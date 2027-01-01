@@ -259,6 +259,37 @@ class DailyTest(unittest.TestCase):
         self.assertEqual(layers.classify(dict(incident_profile=1), self.today,30)["layer"],"经验")
         self.assertEqual(layers.classify(dict(type="user"), self.today,30)["layer"],"偏好")
 
+    def test_repeated_preference_needs_approval_and_can_be_revoked(self):
+        from lib import preferences
+        self.write("请用中文回答我", days=1)
+        self.write("请用中文回答我", days=2)
+        self.write("不要用中文回答", days=3)
+        row = preferences.suggestions()["rows"][0]
+        self.assertEqual((row["key"],row["count"]), ("language",2))
+        change = dict(key="language",value="先用中文解释",confirmed=True,version="",active=True)
+        p = preferences.propose(change)
+        self.assertFalse(any(r["usable"] for r in preferences.records()))
+        self.approve(p)
+        current = next(r for r in preferences.records() if r["usable"])
+        self.assertNotIn("请用中文回答我", (self.mem/current["file"]).read_text("utf8"))
+        with self.assertRaises(ValueError):
+            preferences.propose(change)
+        self.approve(preferences.propose(dict(change,active=False,version=current["version"])))
+        self.assertFalse(any(r["usable"] for r in preferences.records()))
+
+    def test_preference_safety_and_edits(self):
+        from lib import preferences
+        data = dict(key="local",value="优先在本地完成",confirmed=True,version="",active=True)
+        for update in (dict(value="密码：演示"),dict(key="../local"),dict(confirmed=False)):
+            with self.assertRaises(ValueError):
+                preferences.propose(dict(data,**update))
+        self.approve(preferences.propose(data))
+        row = next(r for r in preferences.records() if r["usable"])
+        self.approve(preferences.propose(dict(data,version=row["version"],value="仅在本机做整理")))
+        path = self.mem/row["file"]
+        path.write_bytes(path.read_bytes()+b"\n")
+        self.assertFalse(any(r["usable"] for r in preferences.records()))
+
     def test_local_day_precedes_dedup_and_thread_filter(self):
         self.write("重新检查导出任务", days=1, minute=719)
         self.write("重新检查导出任务", minute=-720)

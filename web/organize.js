@@ -45,5 +45,40 @@ export function organizer({api,h,pill,notify,show,sessions,projects,panel,alive,
       render();
     }catch(e){fail(node,e)}
   }
-  return [['项目识别',suggest],['记忆分层',layers]];
+  async function preferences(){
+    const node=panel('工作偏好');
+    try{
+      const d=await request('preferences');
+      if(!alive(node))return;
+      node.innerHTML=`<p class="hint">近 30 天至少两组会话线索才列为建议。以下是可编辑的参考措辞，不代表已确认的习惯或授权。审批后才生效。</p>
+        ${warning(d)}
+        ${d.rows.map((r,i)=>{
+          const label=r.pending?'待审批':r.held?'需复核':r.usable?'已启用':r.version?'已停用':r.count>=2?'建议核对':'手动设置';
+          return `<details class="habit" ${r.count>=2&&!r.version?'open':''}>
+            <summary>${h(r.title)}　${pill(label,r.usable?'teal':'gray')}　${r.count} 组线索</summary>
+            ${r.examples.length?`<details><summary>查看本机依据</summary>${r.examples.map(m=>`<p class="journal-line">${h(m.day)} · ${h(m.name)}　${h(m.text)}</p>`).join('')}</details>`:''}
+            ${r.pending?'<p class="hint">请先在收件箱处理待审提议。</p>':r.held?'<p class="hint">请在记忆库核对原文、版本和标记。</p>':
+            `<form data-pref="${i}"><textarea class="journal-text" aria-label="${h(r.title)}偏好" maxlength="160" rows="2" required>${h(r.value)}</textarea>
+            <label><input type="checkbox" required> 我已核对这条偏好</label>
+            <div class="work-actions"><button type="submit">${r.active?'修改并送审':'启用并送审'}</button>
+            ${r.active?'<button type="submit" value="off">停用并送审</button>':''}</div></form>`}
+          </details>`;
+        }).join('')}`;
+      for(const form of node.querySelectorAll('form')){
+        const r=d.rows[form.dataset.pref],input=form.querySelector('textarea'),confirm=form.querySelector('input');
+        input.oninput=()=>{confirm.checked=false};
+        form.onsubmit=async e=>{
+          e.preventDefault();
+          const active=e.submitter?.value!=='off';
+          const btn=e.submitter;
+          if(btn)btn.disabled=true;
+          try{
+            const result=await request('preference',{key:r.key,version:r.version,value:active?input.value:r.value,active,confirmed:confirm.checked});
+            if(alive(node))await projects.reviewChange(result.id);
+          }catch(err){notify(err.message)}finally{if(btn)btn.disabled=false}
+        };
+      }
+    }catch(e){fail(node,e)}
+  }
+  return [['项目识别',suggest],['记忆分层',layers],['工作偏好',preferences]];
 }
