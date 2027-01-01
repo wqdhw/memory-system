@@ -106,6 +106,8 @@ def list_profiles():
         except Exception:
             skipped += 1
     cards.sort(key=lambda c: (c["project"], c["environment"]))
+    from lib import incidents
+    incidents.attach(cards)
     return dict(cards=cards, skipped=skipped)
 
 
@@ -130,6 +132,10 @@ def brief(project, environment):
             lines.append(f"【{label}】\n{card['fields'][key]}")
     if card["experiment"]:
         lines.append("【实验指标 · 基线 → 实测】\n" + experiments.summary(experiments.compare(card["experiment"])))
+    from lib import incidents
+    incidents.attach([card])
+    if card.get("incidents"):
+        lines.append(incidents.summary(card["incidents"]))
     return dict(**card, text="\n\n".join(lines))
 
 

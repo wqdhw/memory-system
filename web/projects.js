@@ -1,18 +1,23 @@
+import {makeIncidents} from './incidents.js';
 import {makeExperiments} from './experiments.js';
 
-export function makeProjects({api,view,modal,h,icon,pill,show,notify,refresh,openNote,proposal}){
+export function makeProjects({api,view,modal,h,icon,pill,show,notify,refresh,openNote,proposal,openFailures}){
   const labels={progress:'已确认进展',next_step:'下一步',blockers:'待核实与阻碍',baseline:'实验基线',settings:'实验配置',result:'实验结果'};
   const states={fresh:'有效',soon:'即将到期',expired:'已过期',unknown:'需核实',future:'日期异常',archived:'已归档'};
   const valid=c=>['fresh','soon'].includes(c.validity.state);
   const request=(action,data={})=>api('projects',{...data,action});
   const experiments=makeExperiments({request,modal,h,icon,pill,show,notify});
+  const incidents=makeIncidents({api,view,modal,h,icon,pill,show,notify,refresh,openNote,proposal,tabs,openFailures});
   function tabs(active){
     return `<div class="work-head">
       <nav class="work-tabs" aria-label="工作接续">
         <a href="#sessions" ${active?'':'aria-current="page"'}>${icon('sessions',16)}近期会话</a>
-        <a href="#projects" ${active?'aria-current="page"':''}>${icon('project',16)}项目档案</a>
+        <a href="#projects" ${active===true?'aria-current="page"':''}>${icon('project',16)}项目档案</a>
+        <a href="#incidents" ${active==='incidents'?'aria-current="page"':''}>${icon('health',16)}故障经验</a>
       </nav>
-      ${active?`<div class="exp-buttons">
+      ${active==='incidents'?`<div class="exp-buttons">
+        <button class="exp-preview" data-failures>${icon('sessions',16)}从排障会话整理</button>
+        <button class="primary" data-record>${icon('plus',16)}记录故障</button></div>`:active?`<div class="exp-buttons">
         <button class="exp-preview" data-trial>${icon('observe',16)}指标试算</button>
         <button class="primary" data-create>${icon('plus',16)}新建档案</button></div>`:''}</div>`;
   }
@@ -30,7 +35,9 @@ export function makeProjects({api,view,modal,h,icon,pill,show,notify,refresh,ope
       ${valid(c)?`<dl>${lines}</dl>`:`<details><summary>仅供核对 · 查看历史进展</summary><dl>${lines}</dl></details>`}
       ${c.experiment&&valid(c)?`<div class="exp-summary"><b>${c.experiment.metrics.length} 项实测</b>
         ${c.experiment.metrics.map(m=>`<span>${h(m.name)}　${h(m.value)} ${h(m.unit)}</span>`).join('')}</div>`:''}
+      ${incidents.related(c.incidents)}
       <div class="work-actions">
+        <button data-record="${index}">${icon('health',15)}记录故障</button>
         ${c.experiment&&valid(c)?`<button data-comparison="${index}">${icon('observe',15)}实验对比</button>`:''}
         <button data-open="${index}">${icon('clock',15)}原文与历史</button>
         ${c.pending?'':`<button data-update="${index}">${icon('edit',15)}${valid(c)?'更新进展':'重新核实'}</button>`}
@@ -47,7 +54,7 @@ export function makeProjects({api,view,modal,h,icon,pill,show,notify,refresh,ope
       root.innerHTML=tabs(true)+`
         <div class="work-info box">
           <div>${icon('layers',21)}<strong>按项目和环境分开记录</strong></div>
-          <p>每个环境保留一份已核实的进展和下一步。更新需批准，过期后请重新核实。专用摘要只使用所选档案。</p>
+          <p>每个环境保留一份已核实的进展和下一步。更新需批准，过期后请重新核实。接续摘要会附上与当前阻碍匹配的同环境故障经验。</p>
           ${skipped?`<p class="warn">有 ${skipped} 份档案无法解析，请在记忆库检查原文。</p>`:''}
         </div>
         ${cards.length?`<div class="resume-grid">${cards.map(renderCard).join('')}</div>`:
@@ -61,6 +68,7 @@ export function makeProjects({api,view,modal,h,icon,pill,show,notify,refresh,ope
         if(!b)return;
         const d=b.dataset;
         if('trial' in d)experiments.trial();
+        if('record' in d)incidents.edit({scope:cards[d.record]});
         if('comparison' in d)experiments.history(cards[d.comparison]);
         if('create' in d)edit(null);
         if('update' in d)edit(cards[d.update]);
@@ -142,5 +150,5 @@ export function makeProjects({api,view,modal,h,icon,pill,show,notify,refresh,ope
       }catch(err){notify(err.message)}finally{button.disabled=false}
     };
   }
-  return {tabs,load,fromSession};
+  return {tabs,load,fromSession,incidents};
 }

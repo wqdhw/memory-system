@@ -17,7 +17,7 @@ import frontmatter
 from filelock import FileLock
 
 import apply_review as review
-from lib import config, vault, monitor, index_health, semantic, hybrid, benchmark, lifecycle, sessions, projects, experiments
+from lib import config, vault, monitor, index_health, semantic, hybrid, benchmark, lifecycle, sessions, projects, experiments, incidents
 from lib.retrieval import identifiers
 from lib.catalog import heading, load_memories, search
 
@@ -214,6 +214,16 @@ class Handler(BaseHTTPRequestHandler):
             if not 0 < size <= 160000:
                 return self.send_data(dict(error="请求大小无效"), 413)
             data = json.loads(self.rfile.read(size))
+            if route == "/api/incidents":
+                action = data.get("action")
+                if action == "list":
+                    return self.send_data(incidents.library())
+                if action == "propose":
+                    return self.send_data(incidents.propose(data))
+                if action == "suggest":
+                    return self.send_data(incidents.suggest(data.get("project"), data.get("environment"),
+                                                            data.get("symptom")))
+                raise ValueError("未知故障经验操作")
             if route == "/api/projects":
                 action = data.get("action")
                 if action == "list":
@@ -271,7 +281,8 @@ class Handler(BaseHTTPRequestHandler):
                 finally:
                     HEALTH_LOCK.release()
         else:
-            files = {"/experiments.js": ("experiments.js", "text/javascript"),
+            files = {"/incidents.js": ("incidents.js", "text/javascript"),
+                     "/experiments.js": ("experiments.js", "text/javascript"),
                      "/projects.js": ("projects.js", "text/javascript"),
                      "/sessions.js": ("sessions.js", "text/javascript"),
                      "/lifecycle.js": ("lifecycle.js", "text/javascript"), "/": ("index.html", "text/html"), "/style.css": ("style.css", "text/css"),

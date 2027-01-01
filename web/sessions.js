@@ -11,6 +11,7 @@ export function makeSessions({api,h,pill,icon,notify,view,capture,projects,modal
       <div class="work-actions">
         <button data-item="${id}">${icon('edit',14)}整理为记忆</button>
         <button data-project-item="${id}">${icon('project',14)}记入项目档案</button>
+        <button data-case-item="${id}">${icon('health',14)}记录故障</button>
       </div>
     </div>`;
   }
@@ -36,6 +37,7 @@ export function makeSessions({api,h,pill,icon,notify,view,capture,projects,modal
           const d=e.target.closest('button')?.dataset;
           if(!d)return;
           if('turn' in d)return getPage(page+Number(d.turn));
+          if('caseItem' in d)projects.incidents.edit({draft:{source:c.source,item:result.items[d.caseItem]}});
           if('item' in d)capture({source:c.source,item:result.items[d.item]});
           if('projectItem' in d)projects.fromSession({source:c.source,item:result.items[d.projectItem]});
         };
@@ -95,6 +97,10 @@ export function makeSessions({api,h,pill,icon,notify,view,capture,projects,modal
       if('clear' in d){filters={source:'',topic:'',q:'',page:1};load()}
       if('page' in d){filters.page+=Number(d.page);window.scrollTo(0,0);load()}
       if('timeline' in d)timeline(data.cards[d.timeline]);
+      if('caseItem' in d){
+        const [i,j]=d.caseItem.split(','), c=data.cards[i];
+        projects.incidents.edit({draft:{source:c.source,item:c.items[j]}});
+      }
       if('projectItem' in d){
         const [i,j]=d.projectItem.split(','), c=data.cards[i];
         projects.fromSession({source:c.source,item:c.items[j]});
@@ -128,5 +134,9 @@ export function makeSessions({api,h,pill,icon,notify,view,capture,projects,modal
       if(current())view.innerHTML=`<div class="box empty">${h(e.message)}，请刷新后重试。</div>`;
     }
   }
-  return {load};
+  function openFailures(){
+    filters={q:'',source:'',topic:'故障排查',page:1};
+    location.hash='#sessions';
+  }
+  return {load,openFailures};
 }

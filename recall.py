@@ -23,7 +23,24 @@ def main():
     parser.add_argument("--environment", "--env", help="项目档案的完整环境名")
     parser.add_argument("--experiments", nargs="?", const="", metavar="VERSION",
                         help="比较项目实验，默认按手填基线，可指定历史版本标识")
+    parser.add_argument("--issue", help="限定项目和环境，按故障现象查找有效经验")
     args = parser.parse_args()
+    if args.issue is not None:
+        if (not args.project or not args.environment or args.sessions or args.query
+                or args.experiments is not None or args.source or args.mode):
+            parser.error("--issue 须同时指定 --project 和 --env，不能与其他查询混用")
+        from lib import incidents
+        try:
+            cards = incidents.suggest(args.project, args.environment, args.issue)
+        except (ValueError, OSError) as exc:
+            parser.error(str(exc) if isinstance(exc, ValueError) else "故障经验暂不可用")
+        text = incidents.summary(cards)
+        if args.json:
+            sys.stdout.reconfigure(encoding="utf-8")
+            print(json.dumps(dict(cards=cards, text=text), ensure_ascii=False))
+        else:
+            print(text)
+        return
     if args.project is not None or args.environment is not None or args.experiments is not None:
         if (not args.project or not args.environment or args.sessions or args.query
                 or args.source or args.mode):
