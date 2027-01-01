@@ -1,8 +1,10 @@
+import {makeSessions} from './sessions.js';
 import {makeLifecycle} from './lifecycle.js';
 import {makeObserver} from './observe.js';
 import { mountGraph } from './graph.js';
 
 const paths = {
+  sessions:'M3 4h18v13H9l-6 4zM7 9h10M7 13h6',
   observe:'M3 18V7M8 18v-6M13 18V4M18 18V9M3 21h18',
   home:'M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z',
   library:'M4 4v16M8 4v16M12 4v16M16 4l5 16',
@@ -32,7 +34,7 @@ const paths = {
 const icon=(key,size=18)=>`<svg class="ic" width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="${paths[key]||paths.reports}"/></svg>`;
 const $=sel=>document.querySelector(sel);
 const h=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'})[c]);
-const pages={home:'总览',library:'记忆库',inbox:'收件箱',observe:'观测中心',reports:'运行报告'};
+const pages={home:'总览',sessions:'会话接续',library:'记忆库',inbox:'收件箱',observe:'观测中心',reports:'运行报告'};
 const types={environment:'环境',user:'用户',project:'项目',reference:'参考',other:'其他'};
 const type=m=>Object.hasOwn(types,m.type)?m.type:'other';
 const states={active:'长期',volatile:'快照',archived:'归档'};
@@ -92,6 +94,7 @@ function render(){
   $('#title').textContent=p==='home'?'记忆总览':pages[p];
   $('#updated').textContent=`更新于 ${s.now.slice(11)}`;
   if(p==='home')home();
+  else if(p==='sessions')sessions.load();
   else if(p==='library')library();
   else if(p==='inbox')inbox();
   else if(p==='observe')observer.load();
@@ -103,6 +106,7 @@ function metric(label,value,subtitle,key,color,action){
     <strong>${value}</strong><small>${subtitle}</small><span class="tile">${icon(key,23)}</span></button>`;
 }
 const more=(target,text='查看全部')=>`<a class="more" href="#${target}">${text}${icon('arrow',15)}</a>`;
+const sessions=makeSessions({api,h,pill,icon,notify,view,capture});
 const life=makeLifecycle({api,h,pill,icon,show,notify,refresh,proposal,current:()=>s});
 function home(){
   const f=s.freshness, ib=s.inbox, db=s.db;
@@ -285,20 +289,28 @@ function openSearch(){
   });
   field.onkeydown=e=>{if(e.key==='Enter'&&!e.isComposing&&$('#matches button'))$('#matches button').click()};
 }
-function capture(){
-  show('记录记忆',`<form id="entry"><div class="dialog-body">
+function capture(draft){
+  show(draft?'整理为记忆':'记录记忆',`<form id="entry"><div class="dialog-body">
+    ${draft?'<div class="resume-proof"><strong>原会话摘录 · 仅供核对</strong><p>'+h(draft.item.text)+'</p><small>请写下已确认的结论和适用条件。所选摘录会随提议保存在本机。批准后该记忆将跳过周度模型整理。</small></div>':''}
     <label>标题<input name="title" maxlength="80" placeholder="这条记忆叫什么？" required></label>
     <label>记忆类型<select name="type"><option value="user">用户偏好</option><option value="project">项目</option><option value="environment">环境</option><option value="reference">参考资料</option></select></label>
     <label>正文<textarea name="body" rows="7" maxlength="30000" placeholder="写下想保留的内容，支持 Markdown 和 [[关联记忆]]" required></textarea></label>
     <p class="hint">先存入收件箱。审批通过后，才会写入本地 Markdown 记忆库。</p></div>
     <footer><button type="button" data-do="close">取消</button><button class="primary" type="submit">存入收件箱</button></footer></form>`);
+  if(draft){
+    const fields=$('#entry').elements;
+    fields.type.value='project';
+    fields.body.placeholder='已确认的结论、适用的项目、仍需核实的部分。不要粘贴凭据。';
+  }
   $('#entry input').focus();
   $('#entry').onsubmit=async e=>{
     e.preventDefault();
     const button=e.submitter;
     button.disabled=true;
     try{
-      const result=await api('capture',Object.fromEntries(new FormData(e.target)));
+      const data=Object.fromEntries(new FormData(e.target));
+      if(draft)Object.assign(data,{session_ref:draft.item.ref,session_source:draft.source});
+      const result=await api('capture',data);
       if(e.target.isConnected)modal.close();notify(result.message);inboxFilter='pending';await refresh();
     }catch(err){notify(err.message)}finally{button.disabled=false}
   };
@@ -317,8 +329,8 @@ async function proposal(id){
     const evidenceHtml=evidence.map((line,index)=>{
       const ref=refs.find(r=>r.evidence_index===index);
       return `<div class="o-ref"><pre>${h(line)}</pre>${ref?
-        `<small>${pill('已匹配原句','teal')} ${h(ref.source)} · ${h(new Date(ref.ts).toLocaleString('zh-CN'))}</small>
-        <small>会话 ${h(ref.session||'未记录')} · 消息 ${h(ref.message||'未记录')}</small>`:
+        `<small>${pill(ref.excerpt?'本地会话摘录':'已匹配原句','teal')} ${h(ref.source)} · ${h(new Date(ref.ts).toLocaleString('zh-CN'))}</small>
+        <small>${ref.excerpt?'摘录标识':('会话 '+h(ref.session||'未记录')+' · 消息')} ${h(ref.message||'未记录')}</small>`:
         pill(pending?'原句未定位，请人工核对':'未记录消息位置','orange')}</div>`;
     }).join('');
     const bodies=plan.changes.map(c=>`<h3>${h(c.file)}</h3>${c.diff!=null?

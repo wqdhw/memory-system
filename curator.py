@@ -96,7 +96,8 @@ def cosine(a, b):
 
 def check_similarity(memories, threshold):
     """两两相似度 > 阈值 → merge 候选对（awaiting_draft，等 harvest 起草）。"""
-    memories = [m for m in memories if vault.metadata(m[1]).get("status") != "archived"]
+    memories = [m for m in memories if vault.metadata(m[1]).get("status") != "archived"
+                and not vault.metadata(m[1]).get("local_only")]
     if len(memories) < 2:
         return []
     from lib import memapi

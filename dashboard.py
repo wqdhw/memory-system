@@ -17,7 +17,7 @@ import frontmatter
 from filelock import FileLock
 
 import apply_review as review
-from lib import config, vault, monitor, index_health, semantic, hybrid, benchmark, lifecycle
+from lib import config, vault, monitor, index_health, semantic, hybrid, benchmark, lifecycle, sessions
 from lib.retrieval import identifiers
 from lib.catalog import heading, load_memories, search
 
@@ -127,6 +127,14 @@ def capture(data):
     if not slug or "\n" in title or "\r" in title:
         raise ValueError("标题请使用单行文字")
     target = vault.note_path(slug + ".md")
+    origin, extra = "dashboard", {}
+    if "session_ref" in data or "session_source" in data:
+        source, ref = data.get("session_source"), data.get("session_ref")
+        entry = sessions.resolve(source, ref)
+        origin = "sessions/" + sessions.SOURCES[source]
+        extra = dict(evidence=[entry["text"]], source_refs=[
+            dict(evidence_index=0, source=sessions.SOURCES[source], ts=entry["ts"],
+                 message=ref[:12], excerpt=True)])
     with FileLock(str(config.state_dir() / "review.lock"), timeout=5):
         if target.exists() or any(target.name in row["files"] for row in inbox_summary()["pending"]):
             raise ValueError("已有同名记忆或提议，请换个标题")
@@ -134,10 +142,12 @@ def capture(data):
         post = frontmatter.Post(f"# {title}\n\n{body}")
         post.metadata = dict(name=slug, title=title, description=body.splitlines()[0][:100],
                              metadata=dict(node_type="memory", type=kind, status="active", created=today,
-                                           updated=today, origin="dashboard"))
+                                           updated=today, origin=origin))
+        if extra:
+            post["metadata"]["local_only"] = True
         pid = "new-" + slug + "-" + secrets.token_hex(6)
         vault.write_json(config.inbox_dir("new-notes") / (pid + ".json"),
-                         dict(id=pid, kind="new", status="pending", source="dashboard", created_at=today,
+                         dict(id=pid, kind="new", status="pending", source=origin, created_at=today, **extra,
                               proposed_content=frontmatter.dumps(post, sort_keys=False), target_files=[str(target)],
                               reason=post["description"], detail={"op": "ADD"}))
     return {"id": pid, "message": "已存入收件箱，等待审批"}
@@ -210,6 +220,8 @@ class Handler(BaseHTTPRequestHandler):
             if not 0 < size <= 160000:
                 return self.send_data(dict(error="请求大小无效"), 413)
             data = json.loads(self.rfile.read(size))
+            if route == "/api/sessions":
+                return self.send_data(sessions.query(data))
             if route == "/api/lifecycle":
                 return self.send_data(lifecycle.propose(data))
             if route == "/api/capture":
@@ -249,7 +261,8 @@ class Handler(BaseHTTPRequestHandler):
                 finally:
                     HEALTH_LOCK.release()
         else:
-            files = {"/lifecycle.js": ("lifecycle.js", "text/javascript"), "/": ("index.html", "text/html"), "/style.css": ("style.css", "text/css"),
+            files = {"/sessions.js": ("sessions.js", "text/javascript"),
+                     "/lifecycle.js": ("lifecycle.js", "text/javascript"), "/": ("index.html", "text/html"), "/style.css": ("style.css", "text/css"),
                      "/app.js": ("app.js", "text/javascript"), "/graph.js": ("graph.js", "text/javascript"),
                      "/observe.js": ("observe.js", "text/javascript"), "/observe.css": ("observe.css", "text/css")}
             if route in files:

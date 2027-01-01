@@ -41,6 +41,8 @@ def load_existing_memories():
         except Exception:
             continue
         meta = vault.metadata(post)
+        if meta.get("local_only"):
+            continue
         out.append({
             "file": f.name,
             "name": meta.get("name", f.stem),
@@ -229,6 +231,9 @@ def write_action_proposals(actions, memories):
             kind_dir, pid = "updates", f"upd-{target.stem}-{TODAY:%Y%m%d}"
             original = target.read_bytes()
             old_content = original.decode("utf-8-sig")
+            if vault.metadata(frontmatter.loads(old_content)).get("local_only"):
+                noop += 1
+                continue
         else:
             raise ValueError("未知的提议类型")
         out = cfg_mod.inbox_dir(kind_dir) / f"{pid}.json"
@@ -317,6 +322,8 @@ def draft_merge_pairs(pairs):
             continue
         raw_a,raw_b=fa.read_bytes(),fb.read_bytes()
         ca,cb = raw_a.decode("utf-8-sig"),raw_b.decode("utf-8-sig")
+        if any(vault.metadata(frontmatter.loads(raw)).get("local_only") for raw in (ca, cb)):
+            continue
         if len(ca) + len(cb) > 24000:
             print(f"[harvest] 合并对过长跳过起草: {fa.name}/{fb.name}")
             continue

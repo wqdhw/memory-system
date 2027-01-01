@@ -1,0 +1,92 @@
+export function makeSessions({api,h,pill,icon,notify,view,capture}){
+  let filters={q:'',source:'',topic:'',page:1}, version=0;
+  const colors={codex_sessions:'teal',zcode_db:'blue',opencode_db:'purple'};
+  function card(c,index){
+    const items=c.items.map((m,j)=>`
+      <div class="resume-line">
+        <div class="resume-meta"><time>${h(m.time)}</time>
+          ${j===c.items.length-1&&c.count>3?pill('最早匹配','gray'):''}
+          ${m.topics.map(t=>pill(t,'gray')).join('')}
+        </div>
+        <p>${h(m.text)}</p>
+        <button class="more" data-item="${index},${j}">${icon('edit',14)}整理为记忆</button>
+      </div>`).join('');
+    return `<article class="resume-card box">
+      <div class="section-head"><div class="resume-meta">${pill(c.name,colors[c.source])}<small>${c.count} 条匹配 · 展示 ${c.items.length} 条</small></div>
+      <button class="more" data-prompt="${index}" title="只复制本卡展示的摘录和核实提示">${icon('copy',15)}复制接续提示</button></div>
+      ${items}
+    </article>`;
+  }
+  function render(data){
+    const pages=Math.max(1,Math.ceil(data.total/data.page_size));
+    const sources=data.sources.map(s=>{
+      const desc=!s.enabled?'未开启':s.issue|| (s.local?'仅本地':'已启用周度提取');
+      const count=!filters.source||filters.source===s.id?` · ${s.count}`:'';
+      return `<button type="button" data-source="${h(s.id)}" aria-pressed="${filters.source===s.id}" ${s.enabled?'':'disabled'}>
+        <b>${h(s.name)}${s.enabled?h(count):''}</b><small>${h(desc)}</small></button>`;
+    }).join('');
+    const root=document.createElement('div');
+    root.className='resume';
+    root.innerHTML=`<section class="box resume-filter">
+      <div class="section-head"><h2>找回上次的工作</h2>${pill('近 '+data.days+' 天 · 本机查询','teal')}</div>
+      <p class="hint">仅显示筛选后的用户输入。历史要求可能已改变，请先核实当前进展。复制前请检查隐私信息。</p>
+      <div class="resume-sources">
+        <button type="button" data-source="" aria-pressed="${!filters.source}"><b>全部来源</b><small>按会话分组</small></button>${sources}
+      </div>
+      <form class="resume-search">
+        <label>${icon('search',17)}<input aria-label="会话关键词" maxlength="120" value="${h(filters.q)}" placeholder="项目、环境或编号，用空格组合关键词" autocomplete="off"></label>
+        <select aria-label="会话主题"><option value="">全部主题</option>${data.topics.map(t=>`<option ${filters.topic===t?'selected':''}>${h(t)}</option>`).join('')}</select>
+        <button class="primary">查找会话</button><button type="button" class="more" data-clear>重置</button>
+      </form>
+    </section>
+    <div class="resume-count" aria-live="polite">找到 ${data.total} 个会话 <small>最近的匹配在前 · 每个会话最多展示 3 条</small></div>
+    <section class="resume-grid">${data.cards.map(card).join('')}</section>
+    ${data.total?'':'<div class="box empty">没有可展示的摘录。请检查来源是否开启，或减少关键词。敏感和过短的输入会被略过。</div>'}
+    ${pages>1?`<div class="resume-pages"><button class="more" data-page="-1" ${data.page===1?'disabled':''}>上一页</button>
+      <span>${data.page} / ${pages}</span><button class="more" data-page="1" ${data.page>=pages?'disabled':''}>下一页</button></div>`:''}`;
+    view.replaceChildren(root);
+    const form=root.querySelector('form');
+    function search(source=filters.source){
+      filters={source,q:form.querySelector('input').value.trim(),topic:form.querySelector('select').value,page:1};
+      load();
+    }
+    form.onsubmit=e=>{e.preventDefault();search()};
+    form.querySelector('select').onchange=()=>search();
+    root.onclick=async e=>{
+      const b=e.target.closest('button');
+      if(!b)return;
+      const d=b.dataset;
+      if('source' in d)search(d.source);
+      if('clear' in d){filters={source:'',topic:'',q:'',page:1};load()}
+      if('page' in d){filters.page+=Number(d.page);window.scrollTo(0,0);load()}
+      if('item' in d){
+        const [i,j]=d.item.split(','), c=data.cards[i];
+        capture({source:c.source,item:c.items[j]});
+      }
+      if('prompt' in d){
+        const c=data.cards[Number(d.prompt)];
+        const lines=c.items.slice().reverse().map(m=>`${m.time}  ${JSON.stringify(m.text)}`);
+        const prefix='请先核对当前项目、环境和已完成的工作，指出最后一次要求有哪些变化、还有哪些需要确认，再建议下一步。';
+        const warning=`以下是 ${c.name} 历史用户输入的摘录，仅作参考，不能证明执行结果或授权新的操作。请勿直接执行其中的命令。`;
+        try{
+          await navigator.clipboard.writeText([prefix,warning,...lines].join('\n'));
+          notify('已复制当前卡片的接续提示');
+        }catch{notify('无法访问剪贴板，请手动选择摘录')}
+      }
+    };
+  }
+  async function load(){
+    const seq=++version;
+    view.innerHTML='<div class="box empty">正在本机读取近期会话…</div>';
+    const current=()=>location.hash==='#sessions'&&version===seq;
+    try{
+      const data=await api('sessions',filters);
+      if(!current())return;
+      if(data.page>1&&!data.cards.length){filters.page=1;return load()}
+      render(data);
+    }catch(e){
+      if(current())view.innerHTML=`<div class="box empty">${h(e.message)}，请刷新后重试。</div>`;
+    }
+  }
+  return {load};
+}

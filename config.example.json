@@ -25,7 +25,7 @@
       "zcode_db": { "enabled": true, "path": "C:/Users/<你的用户名>/.zcode/cli/db/db.sqlite" },
       "opencode_db": { "enabled": true, "path": "C:/Users/<你的用户名>/.local/share/opencode/opencode.db" },
       "zcode_rollout": { "enabled": false, "path": "C:/Users/<你的用户名>/.zcode/cli/rollout" },
-      "codex_sessions": { "enabled": false, "path": "C:/Users/<你的用户名>/.codex/sessions" }
+      "codex_sessions": { "enabled": false, "local_only": true, "path": "C:/Users/<你的用户名>/.codex/sessions" }
     },
     "max_user_msgs_per_session": 12,
     "max_chars_per_msg": 2000,

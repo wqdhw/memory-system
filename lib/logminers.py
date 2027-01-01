@@ -5,7 +5,7 @@
 
 安全设计：
 - SQLite 一律先成对拷贝 db+wal 到临时目录再只读打开（避免 checkpoint 写原库/锁冲突）
-- 所有文本出本模块前必须过 redact()（密钥样式 → [REDACTED]）
+- 底层迭代器返回原文，collect 脱敏后交给提取器，会话接续另有更严格的筛选
 """
 import datetime as dt
 import json
@@ -93,11 +93,11 @@ def default_since_ms(days: int) -> int:
 # ---------- ZCode db.sqlite ----------
 
 
-def iter_zcode_db(since_ms: int):
+def iter_zcode_db(since_ms: int, *, live_path=None):
     """input_history：用户键入原文（最干净的意图信号）。"""
-    src = Path(cfg_mod.load()["harvest"]["sources"]["zcode_db"]["path"])
-    db_copy = _copy_sqlite(src)
-    con = sqlite3.connect(f"file:{db_copy.as_posix()}?mode=ro", uri=True)
+    src = Path(live_path or cfg_mod.load()["harvest"]["sources"]["zcode_db"]["path"])
+    db_copy = _copy_sqlite(src) if live_path is None else None
+    con = sqlite3.connect((db_copy or src).resolve().as_uri() + "?mode=ro", uri=True, timeout=2)
     try:
         cur = con.execute(
             """SELECT ih.time_created, ih.text, s.title, ih.session_id, ih.id
@@ -114,17 +114,18 @@ def iter_zcode_db(since_ms: int):
                    "sid": sid, "mid": mid, "session": title or "(未命名会话)", "text": text}
     finally:
         con.close()
-        shutil.rmtree(db_copy.parent, ignore_errors=True)
+        if db_copy is not None:
+            shutil.rmtree(db_copy.parent, ignore_errors=True)
 
 
 # ---------- opencode db ----------
 
 
-def iter_opencode_db(since_ms: int):
+def iter_opencode_db(since_ms: int, *, live_path=None):
     """message(role=user) join part(type=text)。role 只在 message.data 里。"""
-    src = Path(cfg_mod.load()["harvest"]["sources"]["opencode_db"]["path"])
-    db_copy = _copy_sqlite(src)
-    con = sqlite3.connect(f"file:{db_copy.as_posix()}?mode=ro", uri=True)
+    src = Path(live_path or cfg_mod.load()["harvest"]["sources"]["opencode_db"]["path"])
+    db_copy = _copy_sqlite(src) if live_path is None else None
+    con = sqlite3.connect((db_copy or src).resolve().as_uri() + "?mode=ro", uri=True, timeout=2)
     try:
         cur = con.execute(
             """SELECT p.time_created, m.data, p.data, s.title, p.session_id, p.id
@@ -153,7 +154,8 @@ def iter_opencode_db(since_ms: int):
             yield {"source": "opencode_db", "ts": int(ts or 0), "sid": sid, "mid": mid, "session": sess, "text": text}
     finally:
         con.close()
-        shutil.rmtree(db_copy.parent, ignore_errors=True)
+        if db_copy is not None:
+            shutil.rmtree(db_copy.parent, ignore_errors=True)
 
 
 # ---------- ZCode rollout JSONL（默认关闭：每行重放全历史，只取文件末行的最后一条 user） ----------
@@ -190,34 +192,86 @@ def iter_zcode_rollout(since_ms: int):
 # ---------- Codex sessions JSONL（默认关闭） ----------
 
 
-def iter_codex_sessions(since_ms: int):
-    root = Path(cfg_mod.load()["harvest"]["sources"]["codex_sessions"]["path"])
-    if not root.exists():
-        return
-    for f in sorted(root.glob("**/rollout-*.jsonl")):
-        if f.stat().st_mtime * 1000 <= since_ms:
+def _codex_user(row):
+    """桌面版 response_item、CLI 事件和历史 UserMessage。排除非用户输入。"""
+    if not isinstance(row, dict):
+        return None
+    p = row.get("payload")
+    if not isinstance(p, dict):
+        return None
+    kind, role = p.get("type"), p.get("role")
+    if row.get("type") == "response_item" and kind == "message" and role == "user":
+        channel = "input"
+    elif row.get("type") == "event_msg" and kind in ("user_message", "UserMessage"):
+        channel = "event"
+    else:
+        return None
+    parts = p.get("message") if channel == "event" else None
+    if not isinstance(parts, str):
+        parts = p.get("content")
+    if isinstance(parts, str):
+        parts = [{"type": "input_text", "text": parts}]
+    if not isinstance(parts, list):
+        return None
+    texts = []
+    for part in parts:
+        if not isinstance(part, dict) or part.get("type") not in (None, "input_text", "text"):
             continue
+        val = part.get("text")
+        if not isinstance(val, str):
+            continue
+        val = val.strip()
+        if not val or val.startswith(("<", "# AGENTS.md", "# Instructions for", "AGENTS.md instructions")):
+            continue
+        texts.append(val)
+    if texts:
+        return channel, "\n".join(texts)
+
+
+def iter_codex_sessions(since_ms: int, *, root=None, warnings=None):
+    root = Path(root or cfg_mod.load()["harvest"]["sources"]["codex_sessions"]["path"])
+    if not root.is_dir():
+        return
+    for f in root.rglob("rollout-*.jsonl"):
+        streams = {"event": [], "input": []}
         try:
-            with f.open(encoding="utf-8", errors="replace") as fh:
-                for lineno, line in enumerate(fh,1):
+            if f.is_symlink() or f.stat().st_mtime * 1000 <= since_ms:
+                continue
+            if not f.resolve().is_relative_to(root.resolve()):
+                continue
+            with f.open(encoding="utf-8-sig", errors="replace") as fh:
+                for lineno, line in enumerate(fh, 1):
+                    if not any(k in line[:256] for k in ('"event_msg"', '"response_item"')):
+                        continue
                     try:
                         row = json.loads(line)
-                    except json.JSONDecodeError:
+                        item = _codex_user(row)
+                        if not item:
+                            continue
+                        ts = _epoch_ms(row.get("timestamp"))
+                    except (TypeError, ValueError, OverflowError):
                         continue
-                    if row.get("type") != "event_msg":
-                        continue
-                    payload = row.get("payload") or {}
-                    if payload.get("type") != "UserMessage":
-                        continue
-                    text = " ".join(
-                        (c.get("text") or "") for c in (payload.get("content") or [])
-                        if isinstance(c, dict)
-                    ).strip()
-                    if text:
-                        yield {"source": "codex_sessions", "ts": _epoch_ms(row.get("timestamp")),
-                               "session": f.parent.name + "/" + f.stem[:24], "sid": f.stem, "mid": lineno, "text": text}
+                    if ts > since_ms:
+                        channel, text = item
+                        streams[channel].append(dict(source="codex_sessions", ts=ts,
+                            session=f.stem, sid=f.stem, mid=lineno, text=text))
         except OSError:
+            if warnings is not None:
+                warnings.add("部分会话文件无法读取")
             continue
+        # 两种事件通常成对记录同一次输入。保留一份，兼容中途切换格式的日志。
+        events = streams["event"]
+        times = {}
+        for m in events:
+            times.setdefault(m["text"], []).append(m["ts"])
+        for m in streams["input"]:
+            matches = times.get(m["text"], [])
+            duplicate = next((t for t in matches if abs(t - m["ts"]) <= 5000), None)
+            if duplicate is None:
+                events.append(m)
+            else:
+                matches.remove(duplicate)
+        yield from sorted(events, key=lambda r: (r["ts"], r["mid"]))
 
 
 # ---------- 汇总入口 ----------
@@ -238,7 +292,7 @@ def collect(days: int | None = None, apply_caps: bool = True) -> list[dict]:
         ("codex_sessions", iter_codex_sessions),
     ):
         sconf = hconf["sources"].get(source, {})
-        if not sconf.get("enabled"):
+        if not sconf.get("enabled") or sconf.get("local_only", source == "codex_sessions") is not False:
             continue
         since = max(floor, int(cursors.get(source, 0) or 0))
         count = 0
