@@ -19,6 +19,7 @@ import frontmatter
 from filelock import FileLock
 
 import apply_review as review
+import work_context
 from lib import config, vault, monitor, index_health, semantic, hybrid, benchmark, lifecycle, sessions, projects, experiments, incidents
 from lib import daily, drafts, ratings
 from lib.retrieval import identifiers
@@ -230,6 +231,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send_data(dict(error="请求大小无效"), 413)
             data = json.loads(self.rfile.read(size))
             if route == "/api/daily":
+                if data.get("action") == "repository":
+                    return self.send_data(dict(rows=work_context.repository(config.path("."))))
                 if data.get("action") == "board":
                     return self.send_data(daily.board())
                 if data.get("action") == "handoff":

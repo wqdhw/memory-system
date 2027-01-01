@@ -44,13 +44,25 @@ export function makeDaily({api,view,h,pill,icon,show,notify,projects,sessions}){
       `<section class="box day-onboard"><span class="day-symbol">${icon('project',23)}</span>
         <h2>${held.length||skipped?'当前没有可直接接续的档案':'从一条已核实的进展开始'}</h2>
         <p>${held.length||skipped?'请先核对下方档案。待审或未核实的内容不会写入今日提示。':'打开一条会话，勾选相关摘录，点「生成档案草稿」。核对项目、环境、进展和下一步，审批后即可在这里接续。'}</p>
-        <button class="primary" data-new-day>${icon('plus',15)}新建项目档案</button></section>`}
+        <button class="primary" data-new-day>${icon('plus',15)}新建项目档案</button>
+        <button class="more" data-git-day>从本工作台的 Git 提交起草</button></section>`}
       ${held.length||skipped?`<section class="box day-hold"><div class="section-head"><h2>待确认</h2>
           <a class="more" href="#projects">管理档案 ${icon('arrow',15)}</a></div>
           ${heldRows}${skipped?`<p class="warn">${skipped} 份档案无法解析，请到记忆库核对原文。</p>`:''}</section>`:''}`;
     box.onclick=async e=>{
       const b=e.target.closest('button');
       if(!b)return;
+      if(b.hasAttribute('data-git-day')){
+        b.disabled=true;
+        try{
+          const {rows}=await api('daily',{action:'repository'});
+          if(!b.isConnected||document.querySelector('#modal').open)return;
+          if(!rows.length)return notify('当前工作台没有可用的本地提交记录');
+          projects.create({project:'memory-system',environment:'本地',
+            progress:rows.map(r=>r.day+' 本地提交 '+r.commit+' '+r.title).join('\n')});
+        }catch(err){notify(err.message)}finally{b.disabled=false}
+        return;
+      }
       if(b.hasAttribute('data-new-day'))return projects.create();
       if(b.hasAttribute('data-update-day'))return projects.updateDaily(ready[b.dataset.updateDay]);
       if(!b.hasAttribute('data-handoff'))return;

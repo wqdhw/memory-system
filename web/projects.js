@@ -116,7 +116,7 @@ export function makeProjects({api,view,modal,h,icon,pill,show,notify,refresh,ope
       modal.querySelectorAll('[data-dest]').forEach(b=>b.onclick=()=>edit(cards[b.dataset.dest],draft));
     }catch(err){if(node.isConnected)node.textContent=err.message}
   }
-  function edit(c,draft){
+  function edit(c,draft,seed){
     const label=(key,text,placeholder)=>`<label>${text}
       <input name="${key}" required maxlength="60" placeholder="${placeholder}" value="${h(c?.[key])}" ${c?'readonly':''}></label>`;
     const area=(key,placeholder,required=false)=>`<label>${labels[key]}${required?'':'（选填）'}
@@ -141,6 +141,10 @@ export function makeProjects({api,view,modal,h,icon,pill,show,notify,refresh,ope
       <footer><button type="button" data-do="close">取消</button><button class="primary" type="submit">提交审批</button></footer>
     </form>`,'wide');
     const form=modal.querySelector('form');
+    if(seed){
+      for(const key of ['project','environment','progress'])form.elements[key].value=seed[key]||'';
+      form.querySelector('.dialog-body').insertAdjacentHTML('afterbegin','<p class="hint">来自工作台仓库的最近 3 次本地提交。请检查范围与实际结果，提交记录不能证明已经部署。</p>');
+    }
     drafts.bind(form,draft,c);
     const metrics=experiments.editor(form.querySelector('[data-editor]'),c?.experiment);
     form.onsubmit=async e=>{
@@ -171,5 +175,5 @@ export function makeProjects({api,view,modal,h,icon,pill,show,notify,refresh,ope
       edit(card);
     }catch(e){notify(e.message)}
   }
-  return {tabs,load,fromSession,incidents,create:()=>edit(null),updateDaily};
+  return {tabs,load,fromSession,incidents,create:seed=>edit(null,null,seed),updateDaily};
 }

@@ -51,6 +51,29 @@ class DailyTest(unittest.TestCase):
     def add(self, **changes):
         self.approve(projects.propose({**self.project, **changes}))
 
+    def test_workspace_exact_binding_and_hold(self):
+        import work_context as ctx
+        self.add()
+        ctx.link(self.root, "预约服务", "测试区")
+        self.assertIn("测试已通过", ctx.resume(self.root)["text"])
+        with patch.object(ctx, "repository", return_value=[]):
+            self.assertEqual(ctx.resume(self.mem)["status"], "unbound")
+            with self.assertRaises(ValueError):
+                ctx.link(self.root, "预约服务", "其他")
+            card = daily.board()["ready"][0]
+            projects.propose({**self.project, "version": card["version"], "progress": "正在复查"})
+            held = ctx.resume(self.root)
+            self.assertEqual(held["status"], "held")
+            self.assertNotIn("测试已通过", held["text"])
+            ctx.link(self.root)
+            self.assertEqual(ctx.resume(self.root)["status"], "unbound")
+
+    def test_commit_hint_filters(self):
+        import work_context as ctx
+        with patch.object(ctx.subprocess, "run") as run:
+            run.return_value.stdout = b"ac82bec\t2026-12-17\tsecret example\n"
+            self.assertEqual(ctx.repository(self.root)[0]["title"], "")
+
     def test_local_day_precedes_dedup_and_thread_filter(self):
         self.write("重新检查导出任务", days=1, minute=719)
         self.write("重新检查导出任务", minute=-720)
