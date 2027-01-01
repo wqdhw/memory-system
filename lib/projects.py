@@ -10,7 +10,7 @@ import frontmatter
 from filelock import FileLock
 
 import apply_review as review
-from lib import config, experiments, lifecycle, ratings, sessions, vault
+from lib import config, drafts, experiments, lifecycle, ratings, sessions, vault
 
 FIELDS = {"progress": "已确认进展", "next_step": "下一步", "blockers": "待核实与阻碍",
           "baseline": "实验基线", "settings": "实验配置", "result": "实验结果"}
@@ -163,7 +163,7 @@ def propose(data):
     if data.get("confirmed") is not True:
         raise ValueError("请先核对环境、进展和实验结果")
     title = f"{project} · {env}"
-    proof = sessions.evidence(data)
+    proof = drafts.evidence(data) if 'session_refs' in data else sessions.evidence(data)
     with FileLock(str(config.state_dir() / "review.lock"), timeout=5):
         path = vault.note_path(filename(project, env))
         if path.name.casefold() in _pending():

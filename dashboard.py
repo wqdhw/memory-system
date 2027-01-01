@@ -18,7 +18,7 @@ from filelock import FileLock
 
 import apply_review as review
 from lib import config, vault, monitor, index_health, semantic, hybrid, benchmark, lifecycle, sessions, projects, experiments, incidents
-from lib import daily, ratings
+from lib import daily, drafts, ratings
 from lib.retrieval import identifiers
 from lib.catalog import heading, load_memories, search
 
@@ -236,6 +236,8 @@ class Handler(BaseHTTPRequestHandler):
                 action = data.get("action")
                 if action == "list":
                     return self.send_data(projects.list_profiles())
+                if action == "draft":
+                    return self.send_data(drafts.preview(data))
                 if action == "propose":
                     return self.send_data(projects.propose(data))
                 if action == "calculate":
@@ -291,7 +293,8 @@ class Handler(BaseHTTPRequestHandler):
                 finally:
                     HEALTH_LOCK.release()
         else:
-            files = {"/daily.js": ("daily.js", "text/javascript"),
+            files = {"/drafts.js": ("drafts.js", "text/javascript"),
+                     "/daily.js": ("daily.js", "text/javascript"),
                      "/incidents.js": ("incidents.js", "text/javascript"),
                      "/experiments.js": ("experiments.js", "text/javascript"),
                      "/projects.js": ("projects.js", "text/javascript"),

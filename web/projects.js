@@ -1,3 +1,4 @@
+import {makeDrafts} from './drafts.js';
 import {makeIncidents} from './incidents.js';
 import {makeExperiments} from './experiments.js';
 
@@ -7,6 +8,7 @@ export function makeProjects({api,view,modal,h,icon,pill,show,notify,refresh,ope
   const statusText=c=>c.pending?'待审批':c.rating==='review'?'手动待复核':c.rating==='unavailable'?'标记不可用':states[c.validity.state];
   const valid=c=>['fresh','soon'].includes(c.validity.state)&&!['review','unavailable'].includes(c.rating);
   const request=(action,data={})=>api('projects',{...data,action});
+  const drafts=makeDrafts({h,icon,pill,notify});
   const experiments=makeExperiments({request,modal,h,icon,pill,show,notify});
   const incidents=makeIncidents({api,view,modal,h,icon,pill,show,notify,refresh,openNote,proposal,tabs,openFailures});
   function tabs(active){
@@ -91,15 +93,22 @@ export function makeProjects({api,view,modal,h,icon,pill,show,notify,refresh,ope
       };
     }catch(err){if(node.isConnected)node.textContent=err.message}
   }
-  async function fromSession(draft){
-    show('记入项目档案','<div class="empty">正在查询已批准的档案…</div>');
+  async function fromSession(selection){
+    const session_refs=(selection.items||[selection.item]).map(m=>m.ref);
+    show('生成档案草稿','<div class="empty">正在本机核对所选摘录…</div>');
     const node=modal.querySelector('.empty');
     try{
-      const {cards}=await request('list');
+      const [draft,{cards}]=await Promise.all([
+        request('draft',{session_source:selection.source,session_refs}),request('list')
+      ]);
       if(!node.isConnected||!modal.open)return;
       if(!cards.length)return edit(null,draft);
       show('选择项目和环境',`<div class="dialog-body">
-        <p class="hint">选择要更新的档案。待审变更请先在收件箱处理。</p>
+        <p class="hint">${h(draft.name)} · 已选择 ${draft.items.length} 条摘录。请选择实际项目和环境，已有内容将保留。</p>
+        ${['project','environment'].map(key=>{
+          const names=draft.candidates[key].map(c=>h(c.value));
+          return names.length?`<p class="draft-scope">${key==='project'?'项目线索':'环境线索'}　${names.join('、')}</p>`:'';
+        }).join('')}
         <div class="work-options">${cards.map((c,i)=>`<button data-dest="${i}" ${c.pending?'disabled':''}>
           ${h(c.project)} · ${h(c.environment)} ${pill(statusText(c),valid(c)&&!c.pending?'gray':'orange')}</button>`).join('')}</div>
         <button class="primary" data-create>${icon('plus',15)}新建其他项目或环境</button></div>`);
@@ -113,10 +122,9 @@ export function makeProjects({api,view,modal,h,icon,pill,show,notify,refresh,ope
     const area=(key,placeholder,required=false)=>`<label>${labels[key]}${required?'':'（选填）'}
       <textarea name="${key}" rows="2" maxlength="2000" placeholder="${placeholder}" ${required?'required':''}>${h(c?.fields[key])}</textarea></label>`;
     const hasExperiment=c?.experiment||['baseline','settings','result'].some(k=>c?.fields[k]);
-    show(c?'更新项目档案':'新建项目档案',`<form id="entry" class="work-form">
+    show(draft?(c?'核对档案更新草稿':'核对项目档案草稿'):(c?'更新项目档案':'新建项目档案'),`<form id="entry" class="work-form">
       <div class="dialog-body">
-        ${draft?`<div class="resume-proof"><strong>会话摘录 · ${h(draft.item.time)}</strong>
-          <p>${h(draft.item.text)}</p><small>仅在提议中保留此摘录。请核实实际进展后填写。</small></div>`:''}
+        ${drafts.proof(draft,c)}
         <div class="work-pair">${label('project','项目名称','例如 预约服务')}${label('environment','环境名称','例如 测试环境')}</div>
         ${c?`<p class="hint">当前档案状态为「${statusText(c)}」。提交更新将重新核实所有字段，请检查仍然有效的内容。</p>`:''}
         ${area('progress','已经完成且有依据的工作',true)}
@@ -133,6 +141,7 @@ export function makeProjects({api,view,modal,h,icon,pill,show,notify,refresh,ope
       <footer><button type="button" data-do="close">取消</button><button class="primary" type="submit">提交审批</button></footer>
     </form>`,'wide');
     const form=modal.querySelector('form');
+    drafts.bind(form,draft,c);
     const metrics=experiments.editor(form.querySelector('[data-editor]'),c?.experiment);
     form.onsubmit=async e=>{
       e.preventDefault();
@@ -140,7 +149,7 @@ export function makeProjects({api,view,modal,h,icon,pill,show,notify,refresh,ope
       data.confirmed=form.elements.confirmed.checked;
       data.experiment=metrics.read();
       if(c)data.version=c.version;
-      if(draft)Object.assign(data,{session_source:draft.source,session_ref:draft.item.ref});
+      if(draft)Object.assign(data,{session_source:draft.source,session_refs:draft.items.map(m=>m.ref)});
       const button=form.querySelector('[type="submit"]');
       button.disabled=true;
       try{

@@ -43,7 +43,7 @@ export function makeDaily({api,view,h,pill,icon,show,notify,projects,sessions}){
       <p class="hint">每次只复制一个项目环境的进展、阻碍和下一步。如有排障线索，仅附标题与核实日期。分享前请检查内容。</p>`:
       `<section class="box day-onboard"><span class="day-symbol">${icon('project',23)}</span>
         <h2>${held.length||skipped?'当前没有可直接接续的档案':'从一条已核实的进展开始'}</h2>
-        <p>${held.length||skipped?'请先核对下方档案。待审或未核实的内容不会写入今日提示。':'选择一条会话，点「记入项目档案」，再填写已完成的工作和下一步。审批通过后，回到这里即可接续。'}</p>
+        <p>${held.length||skipped?'请先核对下方档案。待审或未核实的内容不会写入今日提示。':'打开一条会话，勾选相关摘录，点「生成档案草稿」。核对项目、环境、进展和下一步，审批后即可在这里接续。'}</p>
         <button class="primary" data-new-day>${icon('plus',15)}新建项目档案</button></section>`}
       ${held.length||skipped?`<section class="box day-hold"><div class="section-head"><h2>待确认</h2>
           <a class="more" href="#projects">管理档案 ${icon('arrow',15)}</a></div>
@@ -85,7 +85,7 @@ export function makeDaily({api,view,h,pill,icon,show,notify,projects,sessions}){
         const colors={codex_sessions:'teal',zcode_db:'blue',opencode_db:'purple'};
         box.innerHTML=`<div class="section-head"><h2>会话线索</h2>
           <select aria-label="回看日期">${dates.map(d=>`<option value="${h(d.date)}" ${d.date===result.day?'selected':''}>${h(label(d.date))} · ${d.count} 个会话</option>`).join('')}</select></div>
-          <div class="day-description"><small>${h(result.day)} · 本机时间 · 仅用户输入，进展需核实</small></div>
+          <div class="day-description"><small>${h(result.day)} · 本机时间 · 仅用户输入，点开可起草</small></div>
           ${warnings}
           ${cards.map((c,i)=>{
             const m=c.items[0];
