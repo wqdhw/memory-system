@@ -319,7 +319,8 @@ class Handler(BaseHTTPRequestHandler):
                 finally:
                     HEALTH_LOCK.release()
         else:
-            files = {"/organize.js": ("organize.js", "text/javascript"),
+            files = {"/relations.js": ("relations.js", "text/javascript"),
+                     "/organize.js": ("organize.js", "text/javascript"),
                      "/journal.js": ("journal.js", "text/javascript"),
                      "/drafts.js": ("drafts.js", "text/javascript"),
                      "/daily.js": ("daily.js", "text/javascript"),

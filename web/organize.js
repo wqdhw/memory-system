@@ -1,4 +1,6 @@
-export function organizer({api,h,pill,notify,show,sessions,projects,panel,alive,warning}){
+import {network} from './relations.js';
+
+export function organizer({api,h,icon,pill,notify,show,sessions,projects,panel,alive,warning}){
   const request=(action,data={})=>api('organize',{action,...data});
   const fail=(node,e)=>{if(alive(node))node.textContent=e.message};
   async function suggest(){
@@ -148,5 +150,5 @@ export function organizer({api,h,pill,notify,show,sessions,projects,panel,alive,
       node.querySelectorAll('[data-quality]').forEach(b=>b.onclick=()=>projects.openNote(b.dataset.quality));
     }catch(e){fail(node,e)}
   }
-  return [['质量检查',quality],['项目识别',suggest],['助手交接',handover],['记忆分层',layers],['工作偏好',preferences]];
+  return [['工作关系图',()=>network({request,panel,h,pill,icon,projects,alive})],['质量检查',quality],['项目识别',suggest],['助手交接',handover],['记忆分层',layers],['工作偏好',preferences]];
 }

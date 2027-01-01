@@ -496,3 +496,21 @@ textarea{resize:vertical}
 .quality-history div{display:grid;justify-items:center;gap:4px;flex:1 0 38px;font-size:13px}
 .quality-history i{background:var(--accent);width:60%;border-radius:4px}
 .quality-history small{color:var(--gray)}
+
+.journal-bar{display:grid;grid-template-columns:minmax(0,1fr);gap:9px;padding:14px 16px}
+.journal-group,.journal-group>div{display:flex;align-items:center;gap:7px}
+.journal-group>div{flex-wrap:wrap}
+.journal-group strong{font-size:12px;color:var(--gray);margin-right:10px;flex-shrink:0}
+.journal-group+.journal-group{border-top:1px solid var(--line);padding-top:9px}
+.journal-group button{color:var(--ink);font-weight:500}
+.journal-group button:first-child{color:var(--accent);background:var(--wash);font-weight:600}
+.rel-canvas{height:clamp(285px,45vh,490px);border:1px solid var(--line);border-radius:12px;position:relative;overflow:hidden;background:radial-gradient(circle,var(--dots) .85px,transparent 1.05px) 50% 50%/17px 17px,var(--graph);touch-action:none;cursor:grab}
+.rel-canvas>svg{display:block;position:absolute;inset:0;user-select:none}
+.rel-canvas:has(.node:hover) .node:not(.lit){opacity:.36}
+.journal-panel .work-actions{flex-wrap:wrap;margin:8px 0}
+.journal-panel .work-actions button{max-width:100%;overflow-wrap:anywhere;text-align:left}
+@media(max-width:590px){
+  .journal-group{align-items:baseline}
+  .journal-group strong{margin:0}
+  .journal-group button{padding:7px 9px;font-size:12px}
+}

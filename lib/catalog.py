@@ -55,10 +55,10 @@ def load_memories():
     aliases = {}
     for m in notes:
         for key in (m["title"], m["name"], m["file"], Path(m["file"]).stem):
-            aliases[key.casefold()] = m["file"]
+            aliases.setdefault(key.casefold(),set()).add(m["file"])
     for m in notes:
-        targets = {aliases.get(link.strip().rsplit("/", 1)[-1].casefold()) for link in m["links"]}
-        m["targets"] = sorted(targets - {None, m["file"]})
+        targets = [aliases.get(link.strip().rsplit("/", 1)[-1].casefold(), set()) for link in m["links"]]
+        m["targets"] = sorted({next(iter(t)) for t in targets if len(t)==1} - {m["file"]})
     return sorted(notes, key=lambda m: -m["mtime"]), skipped
 
 

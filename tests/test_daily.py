@@ -330,6 +330,31 @@ class DailyTest(unittest.TestCase):
             self.assertNotIn(secret,content)
         self.assertFalse(projects._pending())
 
+    def test_network_environment_and_provenance(self):
+        from lib import relations
+        self.add(decision="Python 批量导出", rationale="本地处理")
+        for env in ["测试区", "生产区"]:
+            self.approve(incidents.propose(dict(project="预约服务",environment=env,title=env+"超时",
+                symptom="HTTP 504", conditions="导出", solution="重新排队",verification="核实计数",confirmed=True)))
+        graph = relations.network()
+        edges = graph["edges"]
+        self.assertEqual(sum(e["kind"]=="同环境经验" for e in edges),1)
+        self.assertIn("tech:Python", [n["id"] for n in graph["nodes"]])
+        self.assertIn("采用", [e["kind"] for e in edges])
+        self.assertIn("待解决", [e["kind"] for e in edges])
+        current = daily.board()["ready"][0]
+        projects.propose(dict(self.project,version=current["version"],progress="下一版本"))
+        self.assertNotIn(current["file"],[n["id"] for n in relations.network()["nodes"]])
+
+    def test_network_skips_ambiguous_links_and_unknown_technologies(self):
+        from lib import relations, catalog
+        for name in ("a","b"):
+            (self.mem/(name+".md")).write_text("# 同名\n正文",encoding="utf8")
+        (self.mem/"ref.md").write_text("# 入口\n[[同名]] [[a.md]] github",encoding="utf8")
+        graph = relations.network()
+        self.assertEqual({e["b"] for e in graph["edges"]},{"a.md","tech:GitHub"})
+        self.assertEqual(next(n for n in catalog.load_memories()[0] if n["file"]=="ref.md")["targets"],["a.md"])
+
     def test_local_day_precedes_dedup_and_thread_filter(self):
         self.write("重新检查导出任务", days=1, minute=719)
         self.write("重新检查导出任务", minute=-720)

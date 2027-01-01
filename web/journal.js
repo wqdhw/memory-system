@@ -130,9 +130,14 @@ export function makeJournal({api,h,pill,icon,notify,show,sessions,projects}){
     }catch(e){if(alive(node))node.textContent=e.message}
   }
   return bar=>{
-    const more=organizer({api,h,pill,notify,show,sessions,projects,panel,alive,warning});
+    const more=organizer({api,h,icon,pill,notify,show,sessions,projects,panel,alive,warning});
     const tools=[['工作时间线',()=>timeline()],...more,['收工小结',()=>digest(false)],['工作周报',()=>digest(true)],['决策历史',decisions],['备份与恢复',()=>backups()]];
-    bar.innerHTML=tools.map(([label],i)=>`<button data-tool="${i}">${h(label)}</button>`).join('');
+    const group=(name,labels)=>`<div class="journal-group"><strong>${name}</strong><div>${labels.map(label=>{
+      const i=tools.findIndex(tool=>tool[0]===label);
+      return `<button data-tool="${i}">${h(label)}</button>`;
+    }).join('')}</div></div>`;
+    bar.innerHTML=group('工作',['工作时间线','项目识别','助手交接','收工小结','工作周报','决策历史'])+
+      group('维护',['工作关系图','质量检查','记忆分层','工作偏好','备份与恢复']);
     bar.onclick=e=>{
       const b=e.target.closest('[data-tool]');
       if(b)tools[b.dataset.tool][1]();

@@ -62,6 +62,9 @@ def suggest():
 
 
 def handle(data):
+    if data.get("action")=="network":
+        from lib import relations
+        return relations.network()
     if data.get("action")=="quality":
         from lib import quality
         return quality.report()
