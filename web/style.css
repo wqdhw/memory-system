@@ -40,7 +40,7 @@ nav b{font-size:11px;min-width:18px;height:18px;border-radius:6px;background:var
 kbd{font:11px "Segoe UI",sans-serif;padding:1px 5px;background:var(--panel);border:1px solid var(--line);border-radius:5px;margin-left:auto;color:var(--gray)}
 .iconbtn{width:32px;height:32px;border-radius:7px;color:var(--gray);flex-shrink:0}
 .iconbtn:hover,.search-btn:hover,.filters button:hover,footer button:hover{color:var(--accent);background:var(--lite)}
-.local{gap:9px;padding-left:21px;border-left:1px solid var(--line);color:var(--gray);font-size:13px}
+.local{white-space:nowrap;gap:9px;padding-left:21px;border-left:1px solid var(--line);color:var(--gray);font-size:13px}
 .local i,.legend i{width:8px;height:8px;border-radius:50%;background:#1eb78a;box-shadow:0 0 0 4px var(--wash)}
 .page-head{padding:28px 0 21px;gap:12px}
 .page-head .tools{gap:6px}
@@ -253,7 +253,7 @@ textarea{resize:vertical}
 .resume-line .more{font-size:12px}
 .resume-pages{justify-content:center;gap:24px;margin:24px 0}
 .resume-proof{background:var(--wash);padding:14px 16px;border-radius:10px;margin:0 0 16px}
-@media(max-width:1260px){.bar{gap:18px}nav{gap:14px}.local{display:none}}
+@media(max-width:1360px){.bar{gap:18px}nav{gap:14px}.local{display:none}}
 @media(max-width:1050px){.search-btn{width:34px;border:0;padding:0;justify-content:center;background:none}.search-btn span,kbd{display:none}}
 @media(min-width:761px) and (max-width:900px){nav a .ic{display:none}nav{gap:10px}}
 @media(max-width:850px){.resume-grid{grid-template-columns:1fr}}
@@ -267,3 +267,42 @@ textarea{resize:vertical}
   .resume-count small{display:block;margin:4px 0 0}
 }
 @media(max-width:570px){nav a .ic{display:none}.bar{gap:5px}}
+
+/* 项目和会话共用接续入口 */
+.work-head,.work-tabs,.work-actions,.work-name,.work-info div,.work-empty div{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+.work-head{margin:0 0 18px;justify-content:space-between}
+.work-tabs{height:auto;gap:2px;padding:4px;background:var(--tag);border-radius:11px;width:auto;margin:0}
+.work-tabs a{height:34px;padding:0 15px;gap:6px;font-size:13px}
+.work-tabs a[aria-current]{background:var(--panel);border-radius:8px;box-shadow:var(--shadow)}
+.work-tabs a[aria-current]:after{display:none}
+.work-info,.work-card,.work-empty{padding:20px 22px}
+.work-info{margin-bottom:16px;border-left:4px solid var(--primary)}
+.work-info div{color:var(--accent);font-size:15px;gap:8px}
+.work-info p,.work-empty p{margin-top:6px;color:var(--gray);font-size:13px;line-height:1.8}
+.work-empty{text-align:center;padding-block:48px}
+.work-empty>.ic{margin:0 auto 14px;color:var(--accent)}
+.work-empty div{justify-content:center;margin-top:18px;color:var(--accent);gap:24px}
+.work-name{gap:8px;overflow-wrap:anywhere;margin-bottom:9px}
+.work-name .pill{white-space:normal;max-width:100%}
+.work-actions,.work-all{gap:17px;font-size:12.5px;color:var(--accent)}
+.work-actions button:hover,.work-all:hover{text-decoration:underline}
+.work-all{width:100%;padding:14px 0 0;margin-top:14px;border-top:1px solid var(--line);gap:5px;font-weight:600}
+.work-card dl{margin:18px 0;line-height:1.7}
+.work-card dt{color:var(--gray);font-size:12.5px;margin-top:12px}
+.work-card dd{margin:2px 0 0;white-space:pre-wrap;overflow-wrap:anywhere}
+.work-card .work-actions{border-top:1px solid var(--line);padding-top:14px;margin-top:18px}
+.work-card details,.work-form details{margin:14px 0}
+.work-form summary,.work-card summary{color:var(--accent);cursor:pointer;margin-bottom:10px}
+.work-form .work-confirm{flex-direction:row;align-items:center;font-size:13px;margin:16px 0 6px;cursor:pointer}
+.work-confirm input{accent-color:var(--primary);width:16px;height:16px;flex:none}
+.work-form [readonly]{color:var(--gray);background:var(--bg)}
+.work-pair{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
+.work-pair input{min-width:0}
+.work-options button{border:1px solid var(--line);width:100%;padding:12px;margin-bottom:10px;border-radius:9px;justify-content:space-between;text-align:left;overflow-wrap:anywhere}
+.work-options button:hover{border-color:var(--accent)}
+@media(max-width:560px){
+  .work-head{gap:8px}.work-head .primary{padding:0 10px;font-size:13px}
+  .work-tabs a{padding:0 10px}.work-tabs a .ic{display:none}
+  .work-pair{grid-template-columns:minmax(0,1fr);gap:0}
+  .work-card,.work-info{padding:16px}
+}

@@ -80,6 +80,10 @@ def query(data):
     if (source not in ("", *SOURCES) or topic not in ("", *TOPICS) or
             not isinstance(q, str) or len(q) > 120 or type(page) is not int or not 1 <= page <= 10000):
         raise ValueError("请检查来源、主题、关键词或页码")
+    thread = data.get("thread")
+    if thread is not None and (not source or not isinstance(thread, str)
+                               or not re.fullmatch("[0-9a-f]{64}", thread)):
+        raise ValueError("请重新选择会话")
     terms = retrieval.normalize(q).split()
     cfg = config.load(refresh=True)["harvest"]["sources"]
     info, groups = [], {}
@@ -109,10 +113,19 @@ def query(data):
         state["issue"] = "，".join(sorted(issues))
         state["count"] = sum(k == key for k, _ in groups)
     cards = []
-    for (key, _), items in groups.items():
+    for (key, sid), items in groups.items():
         entries = sorted(items.values(), key=lambda x: x["ts"], reverse=True)
+        tag = vault.digest(json.dumps([key, sid], ensure_ascii=False).encode())
+        if thread is not None:
+            if tag != thread:
+                continue
+            offset = (page-1)*PAGE
+            return dict(source=key, name=SOURCES[key], total=len(entries), page=page,
+                        page_size=PAGE, items=entries[offset:offset + PAGE])
         chosen = entries[:2] + (entries[-1:] if len(entries) > 2 else [])
-        cards.append(dict(source=key, name=SOURCES[key], count=len(entries), items=chosen))
+        cards.append(dict(source=key, name=SOURCES[key], thread=tag, count=len(entries), items=chosen))
+    if thread is not None:
+        raise ValueError("会话已变化、过期或来源不可用，请刷新")
     cards.sort(key=lambda card: card["items"][0]["ts"], reverse=True)
     offset = (page-1)*PAGE
     return dict(sources=info, topics=list(TOPICS), days=DAYS, total=len(cards),
@@ -132,3 +145,14 @@ def resolve(source, ref):
         except (OSError, sqlite3.Error, KeyError, TypeError, ValueError):
             pass
     raise ValueError("会话摘录已变化或暂不可用，请刷新后重试")
+
+
+def evidence(data):
+    """只把明确选中的一条摘录保存为审批依据，不带其他会话条目。"""
+    if "session_ref" not in data and "session_source" not in data:
+        return {}
+    source, ref = data.get("session_source"), data.get("session_ref")
+    entry = resolve(source, ref)
+    return dict(evidence=[entry["text"]], source_refs=[
+        dict(evidence_index=0, source=SOURCES[source], ts=entry["ts"],
+             message=ref[:12], excerpt=True)])

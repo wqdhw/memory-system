@@ -1,20 +1,55 @@
-export function makeSessions({api,h,pill,icon,notify,view,capture}){
+export function makeSessions({api,h,pill,icon,notify,view,capture,projects,modal,show}){
   let filters={q:'',source:'',topic:'',page:1}, version=0;
   const colors={codex_sessions:'teal',zcode_db:'blue',opencode_db:'purple'};
+  function line(m,id,earliest=false){
+    return `<div class="resume-line">
+      <div class="resume-meta"><time>${h(m.time)}</time>
+        ${earliest?pill('最早匹配','gray'):''}
+        ${m.topics.map(t=>pill(t,'gray')).join('')}
+      </div>
+      <p>${h(m.text)}</p>
+      <div class="work-actions">
+        <button data-item="${id}">${icon('edit',14)}整理为记忆</button>
+        <button data-project-item="${id}">${icon('project',14)}记入项目档案</button>
+      </div>
+    </div>`;
+  }
+  function timeline(c){
+    let current=0;
+    show('会话匹配记录','<div class="dialog-body work-history">正在读取本地摘录…</div>','wide');
+    const body=modal.querySelector('.work-history');
+    async function getPage(page){
+      const seq=++current;
+      try{
+        const result=await api('sessions',{...filters,source:c.source,thread:c.thread,page});
+        if(seq!==current||!body.isConnected||!modal.open)return;
+        const pages=Math.ceil(result.total/result.page_size);
+        if(page>pages)return getPage(pages);
+        body.innerHTML=`<div class="resume-meta">${pill(c.name,colors[c.source])}
+          <strong>共 ${result.total} 条匹配</strong> · ${page} / ${pages} 页</div>
+          <p class="hint">按时间从新到旧排列。这里只显示同一会话中符合筛选的用户输入，进展需要另外核实。</p>
+          ${result.items.map((m,j)=>line(m,j)).join('')}
+          ${pages>1?`<div class="resume-pages"><button class="more" data-turn="-1" ${page===1?'disabled':''}>上一页</button>
+          <span>${page} / ${pages}</span><button class="more" data-turn="1" ${page===pages?'disabled':''}>下一页</button></div>`:''}`;
+        modal.scrollTop=0;
+        body.onclick=e=>{
+          const d=e.target.closest('button')?.dataset;
+          if(!d)return;
+          if('turn' in d)return getPage(page+Number(d.turn));
+          if('item' in d)capture({source:c.source,item:result.items[d.item]});
+          if('projectItem' in d)projects.fromSession({source:c.source,item:result.items[d.projectItem]});
+        };
+      }catch(err){if(body.isConnected&&seq===current)body.textContent=err.message}
+    }
+    getPage(1);
+  }
   function card(c,index){
-    const items=c.items.map((m,j)=>`
-      <div class="resume-line">
-        <div class="resume-meta"><time>${h(m.time)}</time>
-          ${j===c.items.length-1&&c.count>3?pill('最早匹配','gray'):''}
-          ${m.topics.map(t=>pill(t,'gray')).join('')}
-        </div>
-        <p>${h(m.text)}</p>
-        <button class="more" data-item="${index},${j}">${icon('edit',14)}整理为记忆</button>
-      </div>`).join('');
+    const items=c.items.map((m,j)=>line(m,index+','+j,j===c.items.length-1&&c.count>3)).join('');
     return `<article class="resume-card box">
       <div class="section-head"><div class="resume-meta">${pill(c.name,colors[c.source])}<small>${c.count} 条匹配 · 展示 ${c.items.length} 条</small></div>
       <button class="more" data-prompt="${index}" title="只复制本卡展示的摘录和核实提示">${icon('copy',15)}复制接续提示</button></div>
       ${items}
+      ${c.count>c.items.length?`<button class="work-all" data-timeline="${index}">查看全部 ${c.count} 条匹配 ${icon('arrow',14)}</button>`:''}
     </article>`;
   }
   function render(data){
@@ -27,7 +62,7 @@ export function makeSessions({api,h,pill,icon,notify,view,capture}){
     }).join('');
     const root=document.createElement('div');
     root.className='resume';
-    root.innerHTML=`<section class="box resume-filter">
+    root.innerHTML=projects.tabs(false)+`<section class="box resume-filter">
       <div class="section-head"><h2>找回上次的工作</h2>${pill('近 '+data.days+' 天 · 本机查询','teal')}</div>
       <p class="hint">仅显示筛选后的用户输入。历史要求可能已改变，请先核实当前进展。复制前请检查隐私信息。</p>
       <div class="resume-sources">
@@ -39,7 +74,7 @@ export function makeSessions({api,h,pill,icon,notify,view,capture}){
         <button class="primary">查找会话</button><button type="button" class="more" data-clear>重置</button>
       </form>
     </section>
-    <div class="resume-count" aria-live="polite">找到 ${data.total} 个会话 <small>最近的匹配在前 · 每个会话最多展示 3 条</small></div>
+    <div class="resume-count" aria-live="polite">找到 ${data.total} 个会话 <small>最近的匹配在前 · 每个会话预览 3 条，可查看全部匹配</small></div>
     <section class="resume-grid">${data.cards.map(card).join('')}</section>
     ${data.total?'':'<div class="box empty">没有可展示的摘录。请检查来源是否开启，或减少关键词。敏感和过短的输入会被略过。</div>'}
     ${pages>1?`<div class="resume-pages"><button class="more" data-page="-1" ${data.page===1?'disabled':''}>上一页</button>
@@ -59,6 +94,11 @@ export function makeSessions({api,h,pill,icon,notify,view,capture}){
       if('source' in d)search(d.source);
       if('clear' in d){filters={source:'',topic:'',q:'',page:1};load()}
       if('page' in d){filters.page+=Number(d.page);window.scrollTo(0,0);load()}
+      if('timeline' in d)timeline(data.cards[d.timeline]);
+      if('projectItem' in d){
+        const [i,j]=d.projectItem.split(','), c=data.cards[i];
+        projects.fromSession({source:c.source,item:c.items[j]});
+      }
       if('item' in d){
         const [i,j]=d.item.split(','), c=data.cards[i];
         capture({source:c.source,item:c.items[j]});

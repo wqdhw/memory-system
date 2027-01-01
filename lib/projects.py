@@ -1,0 +1,186 @@
+"""本地项目档案。每个项目和环境组合对应一个 Markdown 快照，写入仍走原有审批。"""
+import datetime as dt
+import json
+import re
+import secrets
+import unicodedata
+from pathlib import Path
+
+import frontmatter
+from filelock import FileLock
+
+import apply_review as review
+from lib import config, lifecycle, sessions, vault
+
+FIELDS = {"progress": "已确认进展", "next_step": "下一步", "blockers": "待核实与阻碍",
+          "baseline": "实验基线", "settings": "实验配置", "result": "实验结果"}
+SOURCE = "dashboard/project"
+
+
+def _label(value):
+    if not isinstance(value, str):
+        raise ValueError("请填写项目和环境")
+    value = unicodedata.normalize("NFC", value.strip())
+    if (not 1 <= len(value) <= 60 or re.search(r"[\[\]\x00-\x1f\x7f\u2028\u2029]", value)
+            or any(unicodedata.category(c) in ("Cf", "Cs") for c in value)):
+        raise ValueError("项目和环境请用 1 至 60 字的单行名称，不含方括号或隐藏字符")
+    return value
+
+
+def filename(project, environment):
+    pair = [_label(project), _label(environment)]
+    return "work-" + vault.digest(json.dumps(pair, ensure_ascii=False).encode())[:24] + ".md"
+
+
+def _values(data):
+    values = {}
+    for key, label in FIELDS.items():
+        value = data.get(key, "")
+        if not isinstance(value, str) or len(value) > 2000 or "\x00" in value:
+            raise ValueError(f"{label}请填写不超过 2000 字的文本")
+        value = value.replace("\r\n", "\n").replace("\r", "\n").strip()
+        if re.search(r"^## ", value, re.M):
+            raise ValueError(f"{label}中请勿另起二级标题")
+        values[key] = value
+    if not values["progress"] or not values["next_step"]:
+        raise ValueError("请填写已确认进展和下一步")
+    return values
+
+
+def _body(title, values):
+    parts = [f"# {title}"]
+    for key, label in FIELDS.items():
+        if values[key]:
+            parts.append(f"## {label}\n{values[key]}")
+    return "\n\n".join(parts)
+
+
+def _parse(path, raw):
+    post = frontmatter.loads(raw.decode("utf-8-sig"))
+    meta = vault.metadata(post)
+    project, env = _label(meta.get("project")), _label(meta.get("environment"))
+    if (meta.get("work_profile") != 1 or meta.get("local_only") is not True or
+            meta.get("type") != "project" or meta.get("status") not in ("volatile", "archived")
+            or filename(project, env) != path.name):
+        raise ValueError("档案范围或格式不匹配，请检查原文件")
+    chunks = re.split(r"^## ", post.content, flags=re.M)
+    sections = dict(chunk.partition("\n")[::2] for chunk in chunks[1:])
+    values = _values({k: sections.get(label, "") for k, label in FIELDS.items()})
+    if _body(f"{project} · {env}", values) != post.content:
+        raise ValueError("档案含有无法识别的正文，请先核对原文件")
+    today = dt.date.today()
+    days = config.load()["curator"]["volatile_stale_days"]
+    validity = lifecycle.window(vault.snapshot_age(meta, today), days, today)
+    if meta["status"] == "archived":
+        validity["state"] = "archived"
+    return dict(file=path.name, project=project, environment=env, fields=values,
+                verified=str(meta.get("last_verified") or ""), version=vault.digest(raw),
+                validity=validity)
+
+
+def _pending():
+    result = set()
+    for _, p in review.all_proposals():
+        if p.get("status") in ("pending", "awaiting_draft"):
+            for target in p.get("target_files") or []:
+                if isinstance(target, str):
+                    result.add(Path(target).name.casefold())
+    return result
+
+
+def list_profiles():
+    pending = _pending()
+    cards, skipped = [], 0
+    root = Path(config.load()["memory_dir"])
+    if not root.is_dir():
+        raise ValueError("记忆目录不可用")
+    for path in root.glob("work-*.md"):
+        if not re.fullmatch(r"work-[0-9a-f]{24}\.md", path.name):
+            continue
+        try:
+            raw = vault.note_path(path.name).read_bytes()
+            card = _parse(path, raw)
+            card["pending"] = path.name.casefold() in pending
+            cards.append(card)
+        except Exception:
+            skipped += 1
+    cards.sort(key=lambda c: (c["project"], c["environment"]))
+    return dict(cards=cards, skipped=skipped)
+
+
+def brief(project, environment):
+    """精确命中才返回资料。未核实、归档、已过期的档案不输出正文。"""
+    path = vault.note_path(filename(project, environment))
+    if not path.exists():
+        raise ValueError("此项目和环境没有已批准的档案，请检查名称与大小写")
+    try:
+        card = _parse(path, path.read_bytes())
+    except Exception as exc:
+        raise ValueError("无法核实档案，请在记忆库检查原文件") from exc
+    if card["validity"]["state"] not in ("fresh", "soon"):
+        raise ValueError("档案已归档或需重新核实，暂不提供接续摘要")
+    card["pending"] = path.name.casefold() in _pending()
+    lines = [f"项目 {card['project']} · 环境 {card['environment']} · 核实于 {card['verified']}",
+             "请先核对当前环境和实际结果。以下是历史资料，不构成执行授权。"]
+    if card["pending"]:
+        lines.append("此档案有待审变更，以下为上次批准的版本。")
+    for key, label in FIELDS.items():
+        if card["fields"][key]:
+            lines.append(f"【{label}】\n{card['fields'][key]}")
+    return dict(**card, text="\n\n".join(lines))
+
+
+def validate_proposal(p, path, before, body):
+    card = _parse(path, body.encode("utf8"))
+    if card["validity"]["state"] not in ("fresh", "soon"):
+        raise ValueError("项目档案的核实日期已失效，请重新起草")
+    if p.get("kind") == "update":
+        if before is None or p.get("base_hashes", {}).get(path.name) != vault.digest(before):
+            raise ValueError("档案原文已变更，请先刷新")
+        _parse(path, before)
+    elif p.get("kind") != "new":
+        raise ValueError("无效的档案提议")
+
+
+def propose(data):
+    project, env = _label(data.get("project")), _label(data.get("environment"))
+    values = _values(data)
+    if data.get("confirmed") is not True:
+        raise ValueError("请先核对环境、进展和实验结果")
+    title = f"{project} · {env}"
+    proof = sessions.evidence(data)
+    with FileLock(str(config.state_dir() / "review.lock"), timeout=5):
+        path = vault.note_path(filename(project, env))
+        if path.name.casefold() in _pending():
+            raise ValueError("此项目环境已有待审提议，请先处理收件箱")
+        now = dt.datetime.now()
+        today = now.date().isoformat()
+        base = {}
+        if path.exists():
+            raw = path.read_bytes()
+            if data.get("version") != vault.digest(raw):
+                raise ValueError("该档案已存在或已修改，请在项目档案中重新选择")
+            _parse(path, raw)
+            post = frontmatter.loads(raw.decode("utf-8-sig"))
+            base[path.name] = vault.digest(raw)
+            kind = "update"
+        else:
+            if data.get("version"):
+                raise ValueError("原档案已移走，请刷新后重试")
+            post = frontmatter.Post("", name=title, title=title, created=today, origin=SOURCE)
+            kind = "new"
+        post.content = _body(title, values)
+        post.metadata.update(work_profile=1, project=project, environment=env, type="project",
+                             status="volatile", local_only=True, last_verified=today, updated=today,
+                             description=values["progress"].splitlines()[0][:160])
+        content = frontmatter.dumps(post, sort_keys=False)
+        if base and content.encode() == raw:
+            raise ValueError("档案内容和核实日期均未变化")
+        pid = "project-" + secrets.token_hex(10)
+        proposal = dict(id=pid, kind=kind, source=SOURCE, status="pending", created_at=now.isoformat(timespec="seconds"),
+                        target_files=[str(path)], proposed_content=content, base_hashes=base,
+                        reason=f"{title} · 已核实进展和下一步。仅本地整理。", detail={"op": "PROJECT"}, **proof)
+        review.prepare(proposal)
+        folder = config.inbox_dir("updates" if base else "new-notes")
+        vault.write_json(folder / f"{pid}.json", proposal)
+    return dict(id=pid, message="档案已送审，批准后生效")

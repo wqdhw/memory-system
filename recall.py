@@ -19,7 +19,24 @@ def main():
                         help="lexical 全文，semantic 语义，hybrid 混合。建库后默认混合")
     parser.add_argument("--sessions", action="store_true", help="从本机近 30 天的用户输入查找接续线索")
     parser.add_argument("--source", choices=["codex", "zcode", "opencode"], help="限制会话来源")
+    parser.add_argument("--project", help="项目档案的完整项目名，须同时指定环境")
+    parser.add_argument("--environment", "--env", help="项目档案的完整环境名")
     args = parser.parse_args()
+    if args.project is not None or args.environment is not None:
+        if (not args.project or not args.environment or args.sessions or args.query
+                or args.source or args.mode):
+            parser.error("档案接续须同时指定 --project 和 --env，不与其他查询混用")
+        from lib import projects
+        try:
+            card = projects.brief(args.project, args.environment)
+        except (ValueError, OSError) as exc:
+            parser.error(str(exc) if isinstance(exc, ValueError) else "档案暂不可用")
+        if args.json:
+            sys.stdout.reconfigure(encoding="utf-8")
+            print(json.dumps(card, ensure_ascii=False))
+        else:
+            print(card["text"])
+        return
     if args.sessions:
         from lib import sessions
         if args.mode or not 1 <= args.k <= sessions.PAGE or len(args.query) > 120:

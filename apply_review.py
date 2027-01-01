@@ -92,6 +92,9 @@ def prepare(p):
         if p.get("source") in ("dashboard/verify", "dashboard/restore"):
             from lib.lifecycle import validate_proposal
             validate_proposal(p, path, before[path], body)
+        if p.get("source") == "dashboard/project":
+            from lib.projects import validate_proposal
+            validate_proposal(p, path, before[path], body)
         changes[path] = body
         index = index_text(index, path, post)
     changes[idx] = index

@@ -1,3 +1,4 @@
+import {makeProjects} from './projects.js';
 import {makeSessions} from './sessions.js';
 import {makeLifecycle} from './lifecycle.js';
 import {makeObserver} from './observe.js';
@@ -48,7 +49,7 @@ const modal=$('#modal');
 const view=$('#view');
 let s, graphMode='graph', filter='all', status='all', order='time', inboxFilter='pending', graphCleanup;
 let busy=false, running=false, toastTimer, searchSeq=0, detailSeq=0, currentPlan, currentNote;
-function page(){return Object.hasOwn(pages,location.hash.slice(1))?location.hash.slice(1):'home'}
+function page(){if(location.hash==='#projects')return 'sessions';return Object.hasOwn(pages,location.hash.slice(1))?location.hash.slice(1):'home'}
 function notify(text){
   clearTimeout(toastTimer); (modal.open?modal:document.body).appendChild($('#toast')); $('#toast').textContent=text; $('#toast').hidden=false;
   toastTimer=setTimeout(()=>$('#toast').hidden=true,4200);
@@ -94,7 +95,7 @@ function render(){
   $('#title').textContent=p==='home'?'记忆总览':pages[p];
   $('#updated').textContent=`更新于 ${s.now.slice(11)}`;
   if(p==='home')home();
-  else if(p==='sessions')sessions.load();
+  else if(p==='sessions')return location.hash==='#projects'?projects.load():sessions.load();
   else if(p==='library')library();
   else if(p==='inbox')inbox();
   else if(p==='observe')observer.load();
@@ -106,7 +107,8 @@ function metric(label,value,subtitle,key,color,action){
     <strong>${value}</strong><small>${subtitle}</small><span class="tile">${icon(key,23)}</span></button>`;
 }
 const more=(target,text='查看全部')=>`<a class="more" href="#${target}">${text}${icon('arrow',15)}</a>`;
-const sessions=makeSessions({api,h,pill,icon,notify,view,capture});
+const projects=makeProjects({api,view,modal,h,icon,pill,show,notify,refresh,openNote,proposal});
+const sessions=makeSessions({api,h,pill,icon,notify,view,capture,projects,modal,show});
 const life=makeLifecycle({api,h,pill,icon,show,notify,refresh,proposal,current:()=>s});
 function home(){
   const f=s.freshness, ib=s.inbox, db=s.db;

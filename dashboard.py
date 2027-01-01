@@ -17,7 +17,7 @@ import frontmatter
 from filelock import FileLock
 
 import apply_review as review
-from lib import config, vault, monitor, index_health, semantic, hybrid, benchmark, lifecycle, sessions
+from lib import config, vault, monitor, index_health, semantic, hybrid, benchmark, lifecycle, sessions, projects
 from lib.retrieval import identifiers
 from lib.catalog import heading, load_memories, search
 
@@ -127,14 +127,8 @@ def capture(data):
     if not slug or "\n" in title or "\r" in title:
         raise ValueError("标题请使用单行文字")
     target = vault.note_path(slug + ".md")
-    origin, extra = "dashboard", {}
-    if "session_ref" in data or "session_source" in data:
-        source, ref = data.get("session_source"), data.get("session_ref")
-        entry = sessions.resolve(source, ref)
-        origin = "sessions/" + sessions.SOURCES[source]
-        extra = dict(evidence=[entry["text"]], source_refs=[
-            dict(evidence_index=0, source=sessions.SOURCES[source], ts=entry["ts"],
-                 message=ref[:12], excerpt=True)])
+    extra = sessions.evidence(data)
+    origin = "sessions/" + sessions.SOURCES[data["session_source"]] if extra else "dashboard"
     with FileLock(str(config.state_dir() / "review.lock"), timeout=5):
         if target.exists() or any(target.name in row["files"] for row in inbox_summary()["pending"]):
             raise ValueError("已有同名记忆或提议，请换个标题")
@@ -220,6 +214,15 @@ class Handler(BaseHTTPRequestHandler):
             if not 0 < size <= 160000:
                 return self.send_data(dict(error="请求大小无效"), 413)
             data = json.loads(self.rfile.read(size))
+            if route == "/api/projects":
+                action = data.get("action")
+                if action == "list":
+                    return self.send_data(projects.list_profiles())
+                if action == "propose":
+                    return self.send_data(projects.propose(data))
+                if action == "brief":
+                    return self.send_data(projects.brief(data.get("project"), data.get("environment")))
+                raise ValueError("未知档案操作")
             if route == "/api/sessions":
                 return self.send_data(sessions.query(data))
             if route == "/api/lifecycle":
@@ -261,7 +264,8 @@ class Handler(BaseHTTPRequestHandler):
                 finally:
                     HEALTH_LOCK.release()
         else:
-            files = {"/sessions.js": ("sessions.js", "text/javascript"),
+            files = {"/projects.js": ("projects.js", "text/javascript"),
+                     "/sessions.js": ("sessions.js", "text/javascript"),
                      "/lifecycle.js": ("lifecycle.js", "text/javascript"), "/": ("index.html", "text/html"), "/style.css": ("style.css", "text/css"),
                      "/app.js": ("app.js", "text/javascript"), "/graph.js": ("graph.js", "text/javascript"),
                      "/observe.js": ("observe.js", "text/javascript"), "/observe.css": ("observe.css", "text/css")}
