@@ -290,6 +290,28 @@ class DailyTest(unittest.TestCase):
         path.write_bytes(path.read_bytes()+b"\n")
         self.assertFalse(any(r["usable"] for r in preferences.records()))
 
+    def test_peers_share_only_one_approved_environment(self):
+        import work_context as ctx
+        from lib import preferences
+        self.add()
+        self.add(environment="其他环境", progress="不应自动带出")
+        current = next(c for c in daily.board()["ready"] if c["environment"]=="测试区")
+        key = current["file"]
+        self.approve(preferences.propose(dict(key="local",value="使用本机演示",confirmed=True,active=True,version="")))
+        results = [ctx.shared(a,key) for a in ctx.ASSISTANTS]
+        self.assertEqual(len({r["fingerprint"] for r in results}),1)
+        for row in results:
+            self.assertNotIn("使用本机演示",row["text"])
+            self.assertNotIn("不应自动带出",row["text"])
+        share = ctx.bridge(dict(action="handover",assistant="codex",profile=key,preferences=True))
+        self.assertIn("--include-preferences",share["command"])
+        self.assertIn("使用本机演示",share["text"])
+        with self.assertRaises(ValueError):
+            ctx.shared("unknown", key)
+        projects.propose(dict(self.project,progress="等待批准",version=current["version"]))
+        with self.assertRaises(ValueError):
+            ctx.shared("opencode", key)
+
     def test_local_day_precedes_dedup_and_thread_filter(self):
         self.write("重新检查导出任务", days=1, minute=719)
         self.write("重新检查导出任务", minute=-720)

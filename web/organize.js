@@ -80,5 +80,53 @@ export function organizer({api,h,pill,notify,show,sessions,projects,panel,alive,
       }
     }catch(e){fail(node,e)}
   }
-  return [['项目识别',suggest],['记忆分层',layers],['工作偏好',preferences]];
+  async function handover(){
+    const node=panel('助手交接');
+    try{
+      const d=await request('peers');
+      if(!alive(node))return;
+      if(!d.rows.length){
+        node.innerHTML='<p class="empty">还没有可交接的已批准项目。请先从会话或 Git 提交起草项目档案，审批后再交接。</p><button class="more">识别项目线索</button>';
+        node.querySelector('button').onclick=suggest;
+        return;
+      }
+      node.innerHTML=`<div class="journal-search">
+        <select aria-label="交接环境">${d.rows.map(r=>`<option value="${h(r.profile)}">${h(r.label)}</option>`).join('')}</select>
+        <select aria-label="目标助手">${d.assistants.map(a=>`<option value="${h(a)}">${h(({codex:'Codex',opencode:'OpenCode',zcode:'ZCode'})[a])}</option>`).join('')}</select>
+        </div><label><input type="checkbox"> 附上已批准的工作偏好</label>
+        <p class="hint">仅在本机预览。命令可在本机 PowerShell 重读最新版本，含本机路径，请检查接收方。</p><div data-result></div>`;
+      const [profile,assistant]=node.querySelectorAll('select'),target=node.querySelector('[data-result]');
+      let seq=0;
+      async function render(){
+        const id=++seq;
+        const args={profile:profile.value,assistant:assistant.value,preferences:node.querySelector('input').checked};
+        target.textContent='正在核对当前版本…';
+        try{
+          const d=await request('handover',args);
+          if(id!==seq||!alive(node))return;
+          target.innerHTML=`<p class="hint">内容指纹　${h(d.fingerprint.slice(0,12))}</p>
+            <textarea readonly class="journal-text" rows="8" aria-label="交接摘要">${h(d.text)}</textarea>
+            <button class="primary" data-key="text">复制摘要</button>
+            <details class="habit"><summary>本机 PowerShell 命令</summary>
+              <textarea readonly class="journal-text" rows="4" aria-label="交接命令">${h(d.command)}</textarea>
+              <button class="more" data-key="command">复制命令</button></details>`;
+          for(const b of target.querySelectorAll('button'))b.onclick=async()=>{
+            try{
+              const now=await request('handover',args);
+              if(id!==seq||!alive(node))return;
+              if(d.fingerprint!==now.fingerprint||d.version!==now.version){
+                notify('资料有变化，请重新核对');
+                return render();
+              }
+              try{await navigator.clipboard.writeText(now[b.dataset.key]);notify('已复制到剪贴板')}
+              catch{b.previousElementSibling.select();notify('请手动复制选中的内容')}
+            }catch(err){if(id===seq)target.textContent=err.message}
+          };
+        }catch(err){if(id===seq)target.textContent=err.message}
+      }
+      node.onchange=render;
+      await render();
+    }catch(e){fail(node,e)}
+  }
+  return [['项目识别',suggest],['助手交接',handover],['记忆分层',layers],['工作偏好',preferences]];
 }

@@ -62,6 +62,9 @@ def suggest():
 
 
 def handle(data):
+    if data.get("action") in ("peers", "handover"):
+        from work_context import bridge
+        return bridge(data)
     if data.get("action") in ("preferences", "preference"):
         from lib import preferences
         return preferences.suggestions() if data["action"]=="preferences" else preferences.propose(data)
