@@ -51,7 +51,8 @@ def note_path(raw):
     return path
 
 
-def atomic_write(path, content):
+def atomic_write(path, content, *, before_replace=None):
+    """可选校验在临时文件落盘后、替换目标前运行，抛出异常即取消替换。"""
     data = content if isinstance(content, bytes) else content.encode("utf-8")
     with tempfile.NamedTemporaryFile(dir=path.parent, delete=False, suffix=".tmp") as f:
         tmp = Path(f.name)
@@ -64,10 +65,13 @@ def atomic_write(path, content):
             tmp.unlink(missing_ok=True)
             raise
     try:
+        if before_replace is not None:
+            before_replace()
         os.replace(tmp, path)
     finally:
         tmp.unlink(missing_ok=True)
 
 
-def write_json(path, data):
-    atomic_write(path, json.dumps(data, ensure_ascii=False, indent=2, default=str))
+def write_json(path, data, *, before_replace=None):
+    body = json.dumps(data, ensure_ascii=False, indent=2, default=str)
+    atomic_write(path, body, before_replace=before_replace)

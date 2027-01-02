@@ -158,16 +158,168 @@ class MemorySystem(unittest.TestCase):
         pid, version = self.pending()
         original = vault.atomic_write
 
-        def fail_index(path, body):
+        def fail_index(path, body, **kwargs):
             if path == self.index:
                 raise OSError("simulated")
-            original(path, body)
+            original(path, body, **kwargs)
 
         with patch.object(vault, "atomic_write", side_effect=fail_index), self.assertRaises(OSError):
             review.decide(pid, "approve", version)
         self.assertFalse((self.mem / "example.md").exists())
         self.assertEqual(review.find_proposal(pid)[1]["status"], "pending")
         review.decide(pid, "approve", version)
+
+    def test_rollback_preserves_externally_edited_new_note(self):
+        pid, version = self.pending()
+        target = self.mem / "example.md"
+        original = vault.atomic_write
+
+        def fail_index(path, body, **kwargs):
+            if path == self.index:
+                target.write_bytes(b"external edit")
+                raise OSError("simulated")
+            original(path, body, **kwargs)
+
+        with patch.object(vault, "atomic_write", side_effect=fail_index), self.assertRaisesRegex(
+                ValueError, "applied-backups"):
+            review.decide(pid, "approve", version)
+        self.assertEqual(target.read_bytes(), b"external edit")
+        self.assertEqual(self.index.read_bytes(), b"# Index\n")
+        self.assertEqual(review.find_proposal(pid)[1]["status"], "pending")
+        review.reindex.assert_not_called()
+
+    def test_rollback_preserves_edited_index_and_removes_unchanged_new_note(self):
+        pid, version = self.pending()
+
+        def fail_status(*args, **kwargs):
+            self.index.write_bytes(b"outside index")
+            raise OSError("simulated")
+
+        with patch.object(vault, "write_json", side_effect=fail_status), self.assertRaisesRegex(
+                ValueError, "applied-backups"):
+            review.decide(pid, "approve", version)
+        self.assertEqual(self.index.read_bytes(), b"outside index")
+        self.assertFalse((self.mem / "example.md").exists())
+        failed, = config.path("inbox/applied-backups").glob(pid + "-failed-*")
+        self.assertEqual((failed / self.index.name).read_bytes(), b"# Index\n")
+        self.assertEqual(review.find_proposal(pid)[1]["status"], "pending")
+        review.reindex.assert_not_called()
+
+    def test_rollback_rechecks_note_before_approving(self):
+        pid, version = self.pending()
+        original = vault.atomic_write
+        target = self.mem / "example.md"
+
+        def edit_after_index(path, body, **kwargs):
+            original(path, body, **kwargs)
+            if path == self.index:
+                target.write_bytes(b"changed during approval")
+
+        with patch.object(vault, "atomic_write", side_effect=edit_after_index), self.assertRaisesRegex(
+                ValueError, "applied-backups"):
+            review.decide(pid, "approve", version)
+        self.assertEqual(target.read_bytes(), b"changed during approval")
+        self.assertEqual(self.index.read_bytes(), b"# Index\n")
+        self.assertEqual(review.find_proposal(pid)[1]["status"], "pending")
+        review.reindex.assert_not_called()
+
+    def test_rollback_rechecks_proposal_before_approving(self):
+        pid, version = self.pending()
+        pf, proposal = review.find_proposal(pid)
+        changed = {**proposal, "reason": "changed during approval"}
+        original = vault.atomic_write
+
+        def edit_proposal(path, body, **kwargs):
+            original(path, body, **kwargs)
+            if path == self.index:
+                pf.write_text(json.dumps(changed), encoding="utf-8")
+
+        with patch.object(vault, "atomic_write", side_effect=edit_proposal), self.assertRaisesRegex(
+                ValueError, "提议"):
+            review.decide(pid, "approve", version)
+        self.assertEqual(review.find_proposal(pid)[1], changed)
+        self.assertFalse((self.mem / "example.md").exists())
+        self.assertEqual(self.index.read_bytes(), b"# Index\n")
+        review.reindex.assert_not_called()
+
+    def test_rollback_rechecks_destination_after_temp_flush(self):
+        pid, version = self.pending()
+        target = self.mem / "example.md"
+        flush = vault.os.fsync
+
+        def save_during_flush(fd):
+            flush(fd)
+            if target.exists() and self.index.read_bytes() == b"# Index\n":
+                self.index.write_bytes(b"external save")
+
+        with patch.object(vault.os, "fsync", side_effect=save_during_flush), self.assertRaisesRegex(
+                ValueError, "索引已变动"):
+            review.decide(pid, "approve", version)
+        self.assertEqual(self.index.read_bytes(), b"external save")
+        self.assertFalse(target.exists())
+        self.assertFalse(list(self.root.rglob("*.tmp")))
+        self.assertEqual(review.find_proposal(pid)[1]["status"], "pending")
+        review.reindex.assert_not_called()
+
+    def test_rollback_skips_deleted_or_edited_original(self):
+        target = self.mem / "old.md"
+        previous = note("old", "before").encode()
+        target.write_bytes(previous)
+        update = dict(op="UPDATE", target_file=target.name, content_markdown=note("old", "after"))
+        written, _ = harvest.write_action_proposals([update], [])
+        pid = written[0][0]
+        version = review.preview(review.find_proposal(pid)[1])["version"]
+        original = vault.atomic_write
+
+        def fail_index(path, body, **kwargs):
+            if path == self.index:
+                if external is None:
+                    target.unlink()
+                else:
+                    target.write_bytes(external)
+                raise OSError("simulated")
+            original(path, body, **kwargs)
+
+        for external in (None, b"external edit"):
+            with self.subTest(external=external):
+                target.write_bytes(previous)
+                with patch.object(vault, "atomic_write", side_effect=fail_index), self.assertRaisesRegex(
+                        ValueError, "applied-backups"):
+                    review.decide(pid, "approve", version)
+                self.assertEqual(target.read_bytes() if target.exists() else None, external)
+                self.assertEqual(review.find_proposal(pid)[1]["status"], "pending")
+                review.reindex.assert_not_called()
+        failed = list(config.path("inbox/applied-backups").glob(pid + "-failed-*"))
+        self.assertEqual(len(failed), 2)
+        for folder in failed:
+            self.assertEqual((folder / target.name).read_bytes(), previous)
+
+    def test_rollback_continues_after_one_restore_fails(self):
+        a, b = self.mem / "a.md", self.mem / "b.md"
+        a.write_bytes(note("a", "original").encode())
+        b.write_bytes(note("b", "original").encode())
+        old_a, old_b = a.read_bytes(), b.read_bytes()
+        prop = dict(id="merge-fail", kind="merge", status="pending", target_files=[a.name, b.name],
+                    proposed_content=note("a", "merged"), detail=dict(keep_file=a.name, stub_file=b.name,
+                    stub_content=note("b", "[[a]]")))
+        vault.write_json(config.inbox_dir("merges") / "merge-fail.json", prop)
+        version = review.preview(prop)["version"]
+        original = vault.atomic_write
+
+        def fail_twice(path, body, **kwargs):
+            if path == self.index or (path == b and body == old_b):
+                raise PermissionError("simulated")
+            original(path, body, **kwargs)
+
+        with patch.object(vault, "atomic_write", side_effect=fail_twice), self.assertRaisesRegex(
+                ValueError, "applied-backups"):
+            review.decide(prop["id"], "approve", version)
+        self.assertEqual(a.read_bytes(), old_a)
+        self.assertEqual(b.read_bytes(), prop["detail"]["stub_content"].encode())
+        failed, = config.path("inbox/applied-backups").glob("merge-fail-failed-*")
+        self.assertEqual((failed / "b.md").read_bytes(), old_b)
+        self.assertEqual(review.find_proposal(prop["id"])[1]["status"], "pending")
+        review.reindex.assert_not_called()
 
     def test_paths(self):
         for target in ("../other.md", "MEMORY.md", "file.txt", "data:stream.md", str(self.root/"a.md")):

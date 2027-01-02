@@ -6,6 +6,8 @@ import hashlib
 import json
 import os
 import re
+import stat
+from functools import partial
 from pathlib import Path
 
 import frontmatter
@@ -137,28 +139,70 @@ def preview(p):
     return out
 
 
+def _current(path):
+    try:
+        mode = path.lstat().st_mode
+    except FileNotFoundError:
+        return None
+    if not stat.S_ISREG(mode):
+        raise ValueError("文件已变为链接或非普通文件，请核对后重试")
+    return path.read_bytes()
+
+
+def _require_current(path, expected):
+    if _current(path) != expected:
+        raise ValueError("原文或索引已变动，请刷新后重新预览")
+
+
+def _rollback(folder, before, written):
+    """只撤销仍与本次写入一致的内容，单个文件恢复失败不影响其他文件。"""
+    complete = True
+    for path, body in reversed(written.items()):
+        try:
+            current = _current(path)
+            if current == before[path]:
+                continue
+            if current != body:
+                complete = False
+                continue
+            if before[path] is None:
+                path.unlink()
+            else:
+                vault.atomic_write(path, before[path], before_replace=partial(_require_current, path, body))
+        except (OSError, ValueError):
+            complete = False
+    try:
+        folder.rename(folder.with_name(folder.name + f"-failed-{dt.datetime.now():%H%M%S%f}"))
+    except OSError:
+        complete = False
+    return complete
+
+
 def apply_changes(pf, p, before, changes):
     folder = config.inbox_dir("applied-backups") / p["id"]
     folder.mkdir(exist_ok=False)
-    written = []
+    written = {}
+
+    def check_approval():
+        for path, body in written.items():
+            _require_current(path, body)
+        raw = _current(pf)
+        if not raw or revision(json.loads(raw), {}) != revision(p, {}):
+            raise ValueError("提议已变化，请重新预览")
+
     try:
         for path, content in before.items():
             if content is not None:
                 vault.atomic_write(folder / path.name, content)
         for path, body in changes.items():
-            current = path.read_bytes() if path.exists() else None
-            if current != before[path] or path.is_symlink():
-                raise ValueError("原文已变动，请刷新后重新预览")
-            vault.atomic_write(path, body)
-            written.append(path)
-        vault.write_json(pf, {**p, "status": "applied", "applied_at": f"{dt.datetime.now():%Y-%m-%d %H:%M}"})
-    except Exception:
-        for path in reversed(written):
-            if before[path] is None:
-                path.unlink(missing_ok=True)
-            else:
-                vault.atomic_write(path, before[path])
-        folder.rename(folder.with_name(folder.name + f"-failed-{dt.datetime.now():%H%M%S%f}"))
+            data = body.encode("utf-8")
+            vault.atomic_write(path, data, before_replace=partial(_require_current, path, before[path]))
+            written[path] = data
+        applied = {**p, "status": "applied", "applied_at": f"{dt.datetime.now():%Y-%m-%d %H:%M}"}
+        vault.write_json(pf, applied, before_replace=check_approval)
+    except Exception as exc:
+        if not _rollback(folder, before, written):
+            raise ValueError("审批未完成，检测到外部修改或回滚失败。请先核对原文、索引和 inbox/applied-backups 下的备份。") from exc
         raise
 
 
